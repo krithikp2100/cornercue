@@ -1,0 +1,9 @@
+walk_signs*/
+data/synth*/
+data/real*/*.jpg
+data/real*/*.JPG
+*.pt
+.venv/
+runs/
+__pycache__/
+NOTES.md

@@ -1,0 +1,25 @@
+file,corner_id,steps,dist_m,camera_height_m,light,notes
+IMG_1440.jpg,corner_A,0,0.00,1.72,overcast,
+IMG_1441.jpg,corner_A,1,0.25,1.72,overcast,
+IMG_1442.jpg,corner_A,2,0.50,1.72,overcast,
+IMG_1443.jpg,corner_A,3,0.75,1.72,overcast,
+IMG_1444.jpg,corner_A,4,1.00,1.72,overcast,
+IMG_1445.jpg,corner_A,5,1.25,1.72,overcast,
+IMG_1446.jpg,corner_A,6,1.50,1.72,overcast,
+IMG_1447.jpg,corner_A,7,1.75,1.72,overcast,
+IMG_1448.jpg,corner_A,8,2.00,1.72,overcast,
+IMG_1449.jpg,corner_A,9,2.25,1.72,overcast,
+IMG_1450.jpg,corner_A,10,2.50,1.72,overcast,
+IMG_1451.jpg,corner_A,12,3.00,1.72,overcast,
+IMG_1452.jpg,corner_A,14,3.50,1.72,overcast,
+IMG_1453.jpg,corner_A,16,4.00,1.72,overcast,
+IMG_1454.jpg,corner_A,20,5.00,1.72,overcast,
+IMG_1455.jpg,corner_A,24,6.00,1.72,overcast,
+IMG_1456.jpg,corner_A,32,8.00,1.72,overcast,
+IMG_1457.jpg,corner_A,40,10.00,1.72,overcast,
+IMG_1458.jpg,corner_A,60,15.00,1.72,overcast,
+IMG_1459.jpg,corner_A,80,20.00,1.72,overcast,
+IMG_1460.jpg,midblock_1,0,0.00,1.72,overcast,mid-block: no cross street ahead; steps moved from first photo
+IMG_1461.jpg,midblock_1,40,10.00,1.72,overcast,mid-block: no cross street ahead; steps moved from first photo
+IMG_1462.jpg,midblock_1,80,20.00,1.72,overcast,mid-block: no cross street ahead; steps moved from first photo
+IMG_1463.jpg,midblock_1,120,30.00,1.72,overcast,mid-block: no cross street ahead; steps moved from first photo
