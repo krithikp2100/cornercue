@@ -4,7 +4,7 @@
 """
 import argparse, csv, os
 import cv2, numpy as np, torch
-from train_approach import STATES, prepare, state_from_distance
+from common import STATES, prepare, state_from_distance
 from train_marks import MarksNet, run_marks, walk
 from zoom import zoom_of
 

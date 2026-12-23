@@ -12,7 +12,7 @@ The mark positions are computed from the camera data in approach.csv, so no new 
 """
 import argparse, os
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F, torchvision
-from train_approach import H, MEAN, STD, STATES, W, augment, f1, load, prepare, state_from_distance, to_tensor
+from common import H, MEAN, STD, STATES, W, augment, f1, load, prepare, state_from_distance, to_tensor
 
 F0 = 25.0 / 36.0 * W            # focal length of the rendered camera in pixels at 640x360
 S = 4                           # heatmap cell in pixels
