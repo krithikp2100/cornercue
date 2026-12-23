@@ -1,44 +1,86 @@
-file,corner_id,steps,dist_m,camera_height_m,light,notes,state
-IMG_1440.jpg,corner_A,0,0.00,1.67,overcast,,
-IMG_1441.jpg,corner_A,1,0.25,1.67,overcast,,
-IMG_1442.jpg,corner_A,2,0.50,1.67,overcast,,
-IMG_1443.jpg,corner_A,3,0.75,1.67,overcast,,
-IMG_1444.jpg,corner_A,4,1.00,1.67,overcast,,
-IMG_1445.jpg,corner_A,5,1.25,1.67,overcast,,
-IMG_1446.jpg,corner_A,6,1.50,1.67,overcast,,
-IMG_1447.jpg,corner_A,7,1.75,1.67,overcast,,
-IMG_1448.jpg,corner_A,8,2.00,1.67,overcast,,
-IMG_1449.jpg,corner_A,9,2.25,1.67,overcast,,
-IMG_1450.jpg,corner_A,10,2.50,1.67,overcast,,
-IMG_1451.jpg,corner_A,12,3.00,1.67,overcast,,
-IMG_1452.jpg,corner_A,14,3.50,1.67,overcast,,
-IMG_1453.jpg,corner_A,16,4.00,1.67,overcast,,
-IMG_1454.jpg,corner_A,20,5.00,1.67,overcast,,
-IMG_1455.jpg,corner_A,24,6.00,1.67,overcast,,
-IMG_1456.jpg,corner_A,32,8.00,1.67,overcast,,
-IMG_1457.jpg,corner_A,40,10.00,1.67,overcast,,
-IMG_1458.jpg,corner_A,60,15.00,1.67,overcast,,
-IMG_1459.jpg,corner_A,80,20.00,1.67,overcast,,
-IMG_1460.jpg,midblock_1,0,0.00,1.67,overcast,corner visible ahead (distance to it not measured); steps moved from first photo,approaching
-IMG_1461.jpg,midblock_1,40,10.00,1.67,overcast,corner visible ahead (distance to it not measured); steps moved from first photo,approaching
-IMG_1462.jpg,midblock_1,80,20.00,1.67,overcast,mid-block: no cross street ahead; steps moved from first photo,
-IMG_1463.jpg,midblock_1,120,30.00,1.67,overcast,mid-block: no cross street ahead; steps moved from first photo,
-IMG_1464.jpg,corner_B,80,20.00,1.67,overcast,signalled junction; wet road,
-IMG_1465.jpg,corner_B,60,15.00,1.67,overcast,signalled junction; wet road,
-IMG_1466.jpg,corner_B,40,10.00,1.67,overcast,signalled junction; wet road,
-IMG_1467.jpg,corner_B,32,8.00,1.67,overcast,signalled junction; wet road,
-IMG_1468.jpg,corner_B,24,6.00,1.67,overcast,signalled junction; wet road,
-IMG_1469.jpg,corner_B,20,5.00,1.67,overcast,signalled junction; wet road,
-IMG_1470.jpg,corner_B,16,4.00,1.67,overcast,signalled junction; wet road,
-IMG_1471.jpg,corner_B,14,3.50,1.67,overcast,signalled junction; wet road,
-IMG_1472.jpg,corner_B,12,3.00,1.67,overcast,signalled junction; wet road,
-IMG_1473.jpg,corner_B,10,2.50,1.67,overcast,signalled junction; wet road,
-IMG_1474.jpg,corner_B,9,2.25,1.67,overcast,signalled junction; wet road,
-IMG_1475.jpg,corner_B,8,2.00,1.67,overcast,signalled junction; wet road,
-IMG_1476.jpg,corner_B,7,1.75,1.67,overcast,signalled junction; wet road,
-IMG_1477.jpg,corner_B,6,1.50,1.67,overcast,signalled junction; wet road,
-IMG_1478.jpg,corner_B,5,1.25,1.67,overcast,signalled junction; wet road,
-IMG_1479.jpg,corner_B,4,1.00,1.67,overcast,signalled junction; wet road,
-IMG_1480.jpg,corner_B,3,0.75,1.67,overcast,signalled junction; wet road,
-IMG_1481.jpg,corner_B,2,0.50,1.67,overcast,signalled junction; wet road,
-IMG_1482.jpg,corner_B,1,0.25,1.67,overcast,signalled junction; wet road,
+file,corner_id,steps,dist_m,camera_height_m,light,notes,state,pitch_deg,roll_deg,moved_m,zoom
+IMG_1440.jpg,corner_A,0,0.00,1.67,overcast,,,,,,
+IMG_1441.jpg,corner_A,1,0.25,1.67,overcast,,,,,,
+IMG_1442.jpg,corner_A,2,0.50,1.67,overcast,,,,,,
+IMG_1443.jpg,corner_A,3,0.75,1.67,overcast,,,,,,
+IMG_1444.jpg,corner_A,4,1.00,1.67,overcast,,,,,,
+IMG_1445.jpg,corner_A,5,1.25,1.67,overcast,,,,,,
+IMG_1446.jpg,corner_A,6,1.50,1.67,overcast,,,,,,
+IMG_1447.jpg,corner_A,7,1.75,1.67,overcast,,,,,,
+IMG_1448.jpg,corner_A,8,2.00,1.67,overcast,,,,,,
+IMG_1449.jpg,corner_A,9,2.25,1.67,overcast,,,,,,
+IMG_1450.jpg,corner_A,10,2.50,1.67,overcast,,,,,,
+IMG_1451.jpg,corner_A,12,3.00,1.67,overcast,,,,,,
+IMG_1452.jpg,corner_A,14,3.50,1.67,overcast,,,,,,
+IMG_1453.jpg,corner_A,16,4.00,1.67,overcast,,,,,,
+IMG_1454.jpg,corner_A,20,5.00,1.67,overcast,,,,,,
+IMG_1455.jpg,corner_A,24,6.00,1.67,overcast,,,,,,
+IMG_1456.jpg,corner_A,32,8.00,1.67,overcast,,,,,,
+IMG_1457.jpg,corner_A,40,10.00,1.67,overcast,,,,,,
+IMG_1458.jpg,corner_A,60,15.00,1.67,overcast,,,,,,
+IMG_1459.jpg,corner_A,80,20.00,1.67,overcast,,,,,,
+IMG_1460.jpg,midblock_1,0,0.00,1.67,overcast,corner visible ahead (distance to it not measured); steps moved from first photo,approaching,,,,
+IMG_1461.jpg,midblock_1,40,10.00,1.67,overcast,corner visible ahead (distance to it not measured); steps moved from first photo,approaching,,,,
+IMG_1462.jpg,midblock_1,80,20.00,1.67,overcast,mid-block: no cross street ahead; steps moved from first photo,,,,,
+IMG_1463.jpg,midblock_1,120,30.00,1.67,overcast,mid-block: no cross street ahead; steps moved from first photo,,,,,
+IMG_1464.jpg,corner_B,80,20.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1465.jpg,corner_B,60,15.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1466.jpg,corner_B,40,10.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1467.jpg,corner_B,32,8.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1468.jpg,corner_B,24,6.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1469.jpg,corner_B,20,5.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1470.jpg,corner_B,16,4.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1471.jpg,corner_B,14,3.50,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1472.jpg,corner_B,12,3.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1473.jpg,corner_B,10,2.50,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1474.jpg,corner_B,9,2.25,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1475.jpg,corner_B,8,2.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1476.jpg,corner_B,7,1.75,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1477.jpg,corner_B,6,1.50,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1478.jpg,corner_B,5,1.25,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1479.jpg,corner_B,4,1.00,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1480.jpg,corner_B,3,0.75,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1481.jpg,corner_B,2,0.50,1.67,overcast,signalled junction; wet road,,,,,
+IMG_1482.jpg,corner_B,1,0.25,1.67,overcast,signalled junction; wet road,,,,,
+../tilt_photos/res_corner/photo-001.jpg,res_corner,80,21.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.34,1.08,0,1.082
+../tilt_photos/res_corner/photo-002.jpg,res_corner,60,16.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.28,0.94,4.9999,1.082
+../tilt_photos/res_corner/photo-003.jpg,res_corner,40,11.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.30,0.99,5.0122,1.082
+../tilt_photos/res_corner/photo-004.jpg,res_corner,32,9.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.19,1.03,1.9943,1.082
+../tilt_photos/res_corner/photo-005.jpg,res_corner,24,7.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.24,0.92,1.9864,1.082
+../tilt_photos/res_corner/photo-006.jpg,res_corner,20,6.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.41,0.95,1.0103,1.082
+../tilt_photos/res_corner/photo-007.jpg,res_corner,16,5.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.45,0.93,1.0105,1.082
+../tilt_photos/res_corner/photo-008.jpg,res_corner,14,5.30,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.40,0.96,0.5030,1.082
+../tilt_photos/res_corner/photo-009.jpg,res_corner,12,4.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.33,0.95,0.4965,1.082
+../tilt_photos/res_corner/photo-010.jpg,res_corner,10,4.30,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.34,0.97,0.5075,1.082
+../tilt_photos/res_corner/photo-011.jpg,res_corner,9,4.05,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.45,0.88,0.2640,1.082
+../tilt_photos/res_corner/photo-012.jpg,res_corner,8,3.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.41,0.99,0.2500,1.082
+../tilt_photos/res_corner/photo-013.jpg,res_corner,7,3.55,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.47,0.92,0.2780,1.082
+../tilt_photos/res_corner/photo-014.jpg,res_corner,6,3.30,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.50,1.03,0.2501,1.082
+../tilt_photos/res_corner/photo-015.jpg,res_corner,5,3.05,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.44,1.01,0.2555,1.082
+../tilt_photos/res_corner/photo-016.jpg,res_corner,4,2.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.46,0.95,0.2631,1.082
+../tilt_photos/res_corner/photo-017.jpg,res_corner,3,2.55,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.43,0.88,0.2583,1.082
+../tilt_photos/res_corner/photo-018.jpg,res_corner,2,2.30,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.40,0.96,0.2444,1.082
+../tilt_photos/res_corner/photo-019.jpg,res_corner,1,2.05,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.47,0.89,0.2499,1.082
+../tilt_photos/res_corner/photo-020.jpg,res_corner,0,1.80,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)",,-14.61,1.06,0.2489,1.082
+../tilt_photos/res_corner/photo-021.jpg,res_corner,-10,-0.81,1.53,overcast,beyond the 0 m photo by the distance moved (inferred); same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos),past,-14.38,0.90,2.6110,1.082
+../tilt_photos/light_corner/photo-001.jpg,light_corner,80,20.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-15.75,0.52,0,1.082
+../tilt_photos/light_corner/photo-002.jpg,light_corner,60,15.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-15.76,0.50,5.0119,1.082
+../tilt_photos/light_corner/photo-003.jpg,light_corner,40,10.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-15.72,0.55,4.9992,1.082
+../tilt_photos/light_corner/photo-004.jpg,light_corner,32,8.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.08,0.46,2.0155,1.082
+../tilt_photos/light_corner/photo-005.jpg,light_corner,24,6.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.24,0.46,1.9914,1.082
+../tilt_photos/light_corner/photo-006.jpg,light_corner,20,5.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.17,0.65,1.0055,1.082
+../tilt_photos/light_corner/photo-007.jpg,light_corner,16,4.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.10,0.50,0.9981,1.082
+../tilt_photos/light_corner/photo-008.jpg,light_corner,14,3.50,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.21,-0.95,0.5011,1.082
+../tilt_photos/light_corner/photo-009.jpg,light_corner,12,3.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.25,0.43,0.5089,1.082
+../tilt_photos/light_corner/photo-010.jpg,light_corner,10,2.50,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.11,0.51,0.4990,1.082
+../tilt_photos/light_corner/photo-011.jpg,light_corner,9,2.25,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.21,0.52,0.2595,1.082
+../tilt_photos/light_corner/photo-012.jpg,light_corner,8,2.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.27,0.55,0.2453,1.082
+../tilt_photos/light_corner/photo-013.jpg,light_corner,7,1.75,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.21,0.31,0.2644,1.082
+../tilt_photos/light_corner/photo-014.jpg,light_corner,6,1.50,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.18,0.51,0.2630,1.082
+../tilt_photos/light_corner/photo-015.jpg,light_corner,5,1.25,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.30,0.54,0.2593,1.082
+../tilt_photos/light_corner/photo-016.jpg,light_corner,4,1.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.26,0.48,0.2545,1.082
+../tilt_photos/light_corner/photo-017.jpg,light_corner,3,0.75,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.12,0.52,0.2621,1.082
+../tilt_photos/light_corner/photo-018.jpg,light_corner,2,0.50,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.21,0.60,0.2575,1.082
+../tilt_photos/light_corner/photo-019.jpg,light_corner,1,0.25,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.16,0.51,0.2673,1.082
+../tilt_photos/light_corner/photo-020.jpg,light_corner,0,0.00,1.53,overcast,"distance: same step schedule as corner_A, first photo 20 m; same lens as before",,-16.21,0.42,0.2517,1.082
+../tilt_photos/light_corner/photo-021.jpg,light_corner,-1,-0.25,1.53,overcast,beyond the 0 m photo by the distance moved (inferred); same lens as before,past,-16.18,0.54,0.2613,1.082

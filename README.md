@@ -14,26 +14,56 @@ Trained on synthetic Blender (Cycles) scenes with exact distance labels; evaluat
 | `render/render_dataset.py` | Blender generator. Use `--approach-dataset`. Inherited from an earlier stop-sign/intersection project, so it still carries unused stop-sign and signal code. Run: `blender -b -P render/render_dataset.py -- --out data/synth_x --approach-dataset ...` |
 | `render/scenery.py` | trees, cars, houses, shops, traffic signals, street lamps |
 | `tools/fetch_assets.py` | downloads the CC0 textures and skies used by `--photo-assets data/assets` |
-| `train_marks.py` | trains the marks model: a ResNet18 marks the horizon, far kerb and near kerb; the distance follows from geometry (phone height, lens, street width remembered over frames) |
-| `eval_marks.py` | scores a weights file on the real photos and draws the marks: `python eval_marks.py --weights runs/marks_seed0.pt --sheet out.jpg` |
+| `train_marks.py` | trains the marks model: a ResNet18 marks the horizon, far kerb and near kerb; the distance follows from geometry (phone height, lens, pitch and roll) and is followed from photo to photo with the metres moved; without movement data it uses the street width remembered over frames |
+| `eval_marks.py` | scores a weights file on the real photos and draws the marks: `python eval_marks.py --weights runs/tilt_seed0.pt --sheet out.jpg` |
 | `common.py` | dataset loading, image preparation, colour augmentation, scores |
 | `zoom.py` | lens length of a photo relative to the rendered camera, from the photo's EXIF |
-| `data/real_steps/` | 43 real photos (corner A at 0-20 m, corner B at 0.25-20 m, 4 mid-block) + `ground_truth.csv` (photos are not tracked by git) |
-| `docs/` | capture protocols (tape and step counting), printable checklist, legacy iPhone 15 camera notes |
-| `PAPER_DRAFT.md` | working paper draft |
+| `data/real_steps/` | 43 real photos (corner A at 0-20 m, corner B at 0.25-20 m, 4 mid-block) + `ground_truth.csv`, which also lists the tilted walks (photos are not tracked by git) |
+| `data/tilt_photos/` | two tilted walks with the phone's own `measurements.csv` (photos are not tracked by git) |
+| `docs/` | capture protocols, printable checklist, legacy iPhone 15 camera notes. Out of date: they still say level phone and 5 ft |
+| `PAPER_DRAFT.md` | working paper draft. Out of date: describes the removed first model and 5 ft |
+
+## Reproduce
+Tilted training scenes, one part of eight (k = 1..8; needs `tools/fetch_assets.py` first):
+```
+blender -b -P render/render_dataset.py -- --out data/synth_v4/part$k --approach-dataset --train-clips 45 --val-clips 9 --frames 8 \
+  --intersection-frac 1 --neighborhood-frac 1 --intersection-clip-frac 0 --far-none-frac 0.2 --ladder-prob 0.75 --ramp-prob 1 --tactile-prob 0.6 \
+  --bare-prob 0.5 --sign-prob 0.5 --signal-prob 0.5 --signal-street-width 8 24 --lighting overcast:.35,sunny:.25,lowsun:.12,dusk:.12,night:.16 \
+  --wet-prob 0.35 --samples 32 --photo-assets data/assets --pitch-mean -15 --pitch-clip-sigma 2.5 --pitch-sigma 1.5 --roll-sigma 1.5 \
+  --traffic-prob 0.6 --seed 400$k
+python train_marks.py --src data/synth_v3/part* data/synth_v4/part* --seed 0 --out runs/tilt_seed0.pt
+python eval_marks.py --weights runs/tilt_seed0.pt --sheet out.jpg
+```
+`data/synth_v3` is the earlier near-level set.
 
 ## Status (2026-12-23)
-Real photos, three training runs (seed 0 / 1 / 2), alert threshold 10 ft:
+Capture plan: landscape photos tilted about 15 degrees down, each with the phone's pitch, roll and the distance moved since the previous photo
+(optional columns `pitch_deg`, negative = down, `roll_deg` and `moved_m` in `ground_truth.csv`). The first two such walks (21 photos each,
+`data/tilt_photos`, phone height 1.53 m) are in `ground_truth.csv`; the older 43 photos are near level and have no sensor data.
 
-| Photos | Correct state | Near caught | False near | Distance error |
+Trained on 6,912 synthetic frames (half near level, half tilted; 1,152 of them held out). Three training runs (seed 0 / 1 / 2), threshold 10 ft.
+
+| Test | Correct state | Near caught | False near | Error at 0-6 m |
 |---|---|---|---|---|
-| Corner A + mid-block (24) | 21 / 23 / 20 | 9 / 11 / 8 of 12 | 0 | 0.62 / 0.49 / 0.81 m |
-| Corner B, wide signalled street (19) | 11 / 10 / 12 | 3 / 2 / 4 of 11 | 0 | 2.25 / 1.91 / 2.23 m |
+| Synthetic, tilted, simulated sensors (576) | 575 / 575 / 575 | 155 / 155 / 155 of 155 | 1 / 1 / 1 | 0.09 / 0.09 / 0.08 m |
+| same, pitch off 1 deg and movement off 5% | 557 / 555 / 558 | 144 / 142 / 144 of 155 | 8 / 8 / 7 | 0.23 / 0.24 / 0.21 m |
+| Real corner A (20), photos only | 12 / 16 / 16 | 4 / 8 / 8 of 12 | 0 | 1.82 / 0.82 / 0.95 m |
+| Real corner B (19), photos only | 10 / 12 / 11 | 2 / 4 / 3 of 11 | 0 | 2.88 / 1.92 / 2.11 m |
+| Real corner A, movement from the labels, 10% error added | 17.3 / 17.6 / 17.1 | 9.5 / 9.8 / 9.6 of 12 | 0.2 / 0.3 / 0.5 | 0.55 / 0.46 / 0.51 m |
+| Real corner B, movement from the labels, 10% error added | 17.2 / 17.3 / 16.7 | 9.4 / 9.3 / 8.7 of 11 | 0.2 / 0.0 / 0.0 | 0.41 / 0.43 / 0.65 m |
+| **Real tilted, light corner (21), real sensors** | 16 / 21 / 20 | 8 / 12 / 12 of 12 | 1 / 0 / 1 | 0.81 / 0.12 / 0.26 m |
+| **Real tilted, residential corner (21), real sensors, labels shifted** | 20 / 20 / 20 | 5 / 5 / 5 of 5 | 1 / 1 / 1 | 0.14 / 0.22 / 0.10 m |
 
-Not usable as an alert yet. The near kerb leaves the frame about 4 m before the corner; after that the estimate depends on the far kerb and
-the street width, which fails on wide streets (corner B is about 22 m by estimate, training stops at 15 m) and when cars hide the far kerb.
+**The residential row is not independent.** Its measured distances were shifted by +1.8 m because the slab edge was still that far ahead in the photo
+labelled 0 m. The 1.8 m comes from marking the slab edge by hand, with the same height, lens and pitch the model uses. With the distances as measured:
+15 / 15 / 15 of 21, 6 / 6 / 6 of 12 near caught, 1.67 / 1.59 / 1.74 m. A tape measurement from the 0 m spot to the slab edge would settle it.
 
-The first set was used to diagnose colour and zoom problems, so it is not an independent test. Corner B step counts between the first and last
-photo were inferred from the corner A pattern.
+The two rows with "10% error added" are averages over 300 random draws. Their movement comes from the measured distances that are also used for scoring, so they
+show what motion tracking could give, not a real test. Without the added error the runs score 19 / 19 / 17 of 20 and 19 / 18 / 17 of 19, which is
+flattering: once the kerb is out of the frame, the estimate just repeats the labelled movement.
 
-Next: portrait frames tilted about 15 degrees down, which should keep the near kerb in view until about 1.5 m.
+The gain comes from the sensors, not from the added tilted training scenes: weights trained on level scenes only do about as well with the same
+sensor data. Not usable as an alert yet: two walks are too few, and one of three runs lost the kerb early at the light corner.
+
+Corner A was used to diagnose colour and zoom problems, so it is not an independent test. Corner B step counts between the first and last photo
+were inferred from the corner A pattern.

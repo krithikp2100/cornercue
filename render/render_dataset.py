@@ -75,8 +75,8 @@ def parse_args():
                     "renders one image per distance per intersection clip (demo_<clip>_<dist>m.png), no labels")
     ap.add_argument("--approach-dataset", action="store_true",
                     help="approach mode: no boxes. Each frame is labelled with the walker's forward distance to the CORNER where the sidewalk meets "
-                         "the cross street (the cross street's kerb line) and a state: none / approaching / within_5ft / past. Writes approach.csv")
-    ap.add_argument("--near-ft", type=float, default=5.0, help="'within' threshold for approach mode, feet")
+                         "the cross street (the cross street's kerb line) and a state: none / approaching / near / past. Writes approach.csv")
+    ap.add_argument("--near-ft", type=float, default=10.0, help="'within' threshold for approach mode, feet")
     ap.add_argument("--max-occlusion", type=float, default=0.4)
     ap.add_argument("--intersection-clip-frac", type=float, default=0.35,
                     help="share of clips that are signalled downtown intersections labelled 'intersection' (no stop target)")
@@ -104,6 +104,8 @@ def parse_args():
     ap.add_argument("--signal-street-width", type=float, nargs=2, default=(8.0, 15.0), help="same for junctions with traffic lights")
     ap.add_argument("--cam-height", type=float, nargs=2, default=(1.2, 1.8), help="phone height range (m), one value per clip")
     ap.add_argument("--pitch-clip-sigma", type=float, default=1.6, help="spread of the walker's habitual phone tilt, one value per clip (deg); --pitch-sigma is added per frame")
+    ap.add_argument("--traffic-prob", type=float, default=0.0, help="share of junction clips with cars driving along the cross street")
+    ap.add_argument("--roll-sigma", type=float, default=0.8, help="frame-to-frame sideways tilt of the phone (deg)")
     ap.add_argument("--signal-prob", type=float, default=0.0, help="share of residential-geometry junctions with traffic lights (mast arms, pedestrian heads) instead of stop signs")
     ap.add_argument("--lighting", default="overcast:1", help="photo mode: weights, e.g. overcast:.35,sunny:.25,lowsun:.12,dusk:.12,night:.16")
     ap.add_argument("--wet-prob", type=float, default=0.0, help="photo mode: share of overcast / dusk / night clips with wet asphalt")
@@ -1230,7 +1232,7 @@ def add_tar_seals(col, M, x0, x1, y0, y1, n):
     """dark crack-sealant ribbons wandering over the asphalt"""
     r = M.arng; V, F = [], []
     for _ in range(n):
-        x, y, a_, w = r.uniform(x0, x1), r.uniform(y0, y1), r.uniform(0, 2 * math.pi), r.uniform(0.02, 0.045)
+        x, y, a_, w = r.uniform(x0, x1), r.uniform(y0, y1), r.uniform(0, 2 * math.pi), r.uniform(0.006, 0.016)
         base = len(V); k = int(r.integers(10, 45))
         for i in range(k):
             ww = w * r.uniform(0.7, 1.3)
@@ -1239,7 +1241,31 @@ def add_tar_seals(col, M, x0, x1, y0, y1, n):
             if i:
                 q = base + 2 * i; F.append((q - 2, q - 1, q + 1, q))
             a_ += r.normal(0, 0.28); x += 0.14 * math.cos(a_); y += 0.14 * math.sin(a_)
-    np_mesh("tar", V, F, M.principled("tar", rgb(0x2b2b2d), 0.6), col)
+    np_mesh("tar", V, F, M.principled("tar", rgb(0x363638), 0.7), col)
+
+
+def lanes(width):
+    """lanes per direction of a street this wide"""
+    return max(1, int((width / 2 - 0.2) / 3.3))
+
+
+class Traffic:
+    """cars driving along the cross street: a new random position in every frame, some right in front of the walker"""
+    def __init__(self, col, M, yi, cs, n):
+        self.r, self.cars, self.yi, self.cs = M.arng, [], yi, cs
+        self.still = [tuple(o.location[:2]) for o in col.objects if o.name.startswith("car") and abs(o.location.y - yi) < cs / 2]
+        for _ in range(n):
+            old = set(col.objects); add_car(col, M, self.r, 0.0, 0.0); self.cars.append([o for o in col.objects if o not in old and o.parent is None][0])
+
+    def place(self, cx, cy):
+        taken = list(self.still); nl = lanes(self.cs); half = self.cs / 2
+        for k, o in enumerate(self.cars):
+            o.location = (0, 0, -50)                              # out of sight unless a free place is found
+            for _ in range(12):
+                near = self.r.random() < 0.5; off = (self.r.integers(nl) + 0.5) * half / nl          # right-hand traffic: the near half drives to the right
+                x = cx + (self.r.uniform(-5, 7) if k == 0 and self.r.random() < 0.6 else self.r.uniform(-28, 32)); y = self.yi + (off - half if near else half - off)
+                if all(abs(x - u) > 5.6 or abs(y - v) > 2.1 for u, v in taken) and (abs(x - cx) > 4.5 or y - cy > 2.6):
+                    o.location = (x, y, 0); o.rotation_euler = (0, 0, -math.pi / 2 if near else math.pi / 2); taken.append((x, y)); break
 
 
 def build_world(col, M, rng, p):
@@ -1293,10 +1319,14 @@ def build_world(col, M, rng, p):
             mk("manhole", cylinder(0.32, 0.006, (M.arng.uniform(-road + 1, -1), yi + M.arng.uniform(-9, 9), 0.0), 32), M.principled("iron", rgb(0x3d3a37), 0.6, 0.5, noise=1.0, bump=0.8, scale=22), col)
         if H and p.get("signal"):                             # signalised: double yellow centre line, white lane dashes on wide roads
             so = H["pw"] + H["swn"] + 3.2
-            for lo_, hi_, ax_ in ((y0, r0 - so, 0), (r1 + so, y1, 0), (-armL, -road - so, 1), (so, armR, 1)):
+            for lo_, hi_, ax_, end in ((y0, r0 - so, 0, 1), (r1 + so, y1, 0, 0), (-armL, -road - so, 1, 1), (so, armR, 1, 0)):   # end: which end is at the junction
                 mid, wid = (-road / 2, road) if ax_ == 0 else (yi, cs)
                 L_ = [(mid + d - 0.05, mid + d + 0.05, lo_, hi_, yel) for d in (-0.1, 0.1)]
-                if wid > 11:
+                if wid > 15:                                  # arterial: several lanes per direction, solid lines near the stop line, dashes further off
+                    nl = lanes(wid); s0, s1 = (hi_ - 18, hi_) if end else (lo_, lo_ + 18); d0, d1 = (lo_, s0) if end else (s1, hi_)
+                    for d in [sg * k * wid / 2 / nl for k in range(1, nl) for sg in (-1, 1)]:
+                        L_ += [(mid + d - 0.06, mid + d + 0.06, s0, s1, wht)] + [(mid + d - 0.06, mid + d + 0.06, t, t + 3.0, wht) for t in np.arange(d0, d1 - 3, 9.0)]
+                elif wid > 11:
                     L_ += [(mid + d - 0.05, mid + d + 0.05, t, t + 3.0, wht) for d in (-wid / 4, wid / 4) for t in np.arange(lo_, hi_ - 3, 9.0)]
                 for a0, a1, b0, b1, m_ in L_:
                     slab(col, "lane", m_, *((a0, a1, b0, b1) if ax_ == 0 else (b0, b1, a0, a1)), 0, 0.004)
@@ -1693,7 +1723,7 @@ def main():
     af = ac = None
     if a.approach_dataset:
         af = open(os.path.join(a.out, "approach.csv"), "w", newline=""); ac = csv.writer(af)
-        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast lighting wet control street_width_m far_kerb_dist_m".split())
+        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast lighting wet control street_width_m far_kerb_dist_m roll_deg moved_m".split())
     for split, n_clips in (("train", a.train_clips), ("val", a.val_clips)):
         seq = f"synth_walk_{split}"
         imgdir = os.path.join(a.out, "data_2d_raw", seq, "image_00", "data_rect"); os.makedirs(imgdir, exist_ok=True)
@@ -1855,24 +1885,27 @@ def main():
                         fwd = np.sort(rng.uniform(35.0, 80.0, size=a.frames))[::-1]
                 # mid-block clips keep the usual distance-to-sign spacing: no junction anywhere in view -> state "none"
             kept = 0
+            traffic = Traffic(col, M, yi, cs, int(M.arng.integers(1, 2 + 2 * lanes(cs)))) if hood and not far and M.arng.random() < a.traffic_prob else None
             for i, dy in enumerate(fwd):
                 cy_ = ref_y - dy
                 phase = cy_ / 0.75 * 2 * math.pi
                 pos = Vector((cx0 + 0.04 * math.sin(phase / 2) + rng.normal(0, 0.02), cy_, cam_h0 + 0.025 * abs(math.sin(phase)) + rng.normal(0, 0.01)))
                 cam.location = pos
-                pitch_deg = rng.normal(a.pitch_mean + tilt0, a.pitch_sigma)
-                cam.rotation_euler = (math.pi / 2 + math.radians(pitch_deg), math.radians(rng.normal(0, 0.8)),
+                pitch_deg, roll_deg = rng.normal(a.pitch_mean + tilt0, a.pitch_sigma), rng.normal(0, a.roll_sigma)
+                cam.rotation_euler = (math.pi / 2 + math.radians(pitch_deg), math.radians(roll_deg),
                                       heading + math.radians(2.0 * math.sin(phase / 2)) + math.radians(rng.normal(0, 1.0)))
                 if a.cam_override:
                     ox, od, oz, op, oy = [float(v) for v in a.cam_override.split(",")]
                     cam.location = Vector((ox, ref_y - od, oz)); cam.rotation_euler = (math.pi / 2 + math.radians(op), 0, math.radians(oy)); pos = cam.location
+                if traffic:
+                    traffic.place(pos.x, pos.y)
                 bpy.context.view_layer.update()
                 if REAL.get("assets") and "hdri" in sky:
                     if i == 0:
                         auto_exposure(scn, a, LIGHT[REAL["light"]][2] * M.arng.uniform(0.92, 1.08)); expo = scn.view_settings.exposure
                     scn.view_settings.exposure = expo + float(M.arng.normal(0, 0.08))
                 if a.approach_dataset:
-                    state_ = "none" if (not inter or far) else ("past" if dy < 0 else ("within_5ft" if dy <= a.near_ft * 0.3048 else "approaching"))
+                    state_ = "none" if (not inter or far) else ("past" if dy < 0 else ("near" if dy <= a.near_ft * 0.3048 else "approaching"))
                     name = f"{frame:010d}.png"
                     scn.render.filepath = os.path.join(imgdir, name)
                     bpy.ops.render.render(write_still=True)
@@ -1881,7 +1914,8 @@ def main():
                     ac.writerow([split, seq, clip, frame, f"data_2d_raw/{seq}/image_00/data_rect/{name}", scene_name, state_,
                                  f"{dy:.3f}" if (inter and not far) else "", f"{pos.z:.3f}", f"{pitch_deg:.2f}", f"{math.degrees(cam.rotation_euler[2]):.2f}",
                                  f"{sky['sun_elev']:.1f}", sky["overcast"], REAL.get("light", ""), int(bool(REAL.get("wet"))), "signal" if sig else "stop" if root else "none",
-                                 *((f"{cs:.3f}", f"{dy + cs:.3f}") if (inter and not far) else ("", ""))])
+                                 *((f"{cs:.3f}", f"{dy + cs:.3f}") if (inter and not far) else ("", "")),
+                                 f"{roll_deg:.2f}", f"{fwd[i - 1] - dy:.3f}" if i else ""])                       # moved_m: walked since the previous frame of the clip
                     frame += 1; kept += 1
                     continue
                 if a.approach_dists:

@@ -8,3 +8,4 @@ runs/
 __pycache__/
 NOTES.md
 data/assets/
+data/tilt_photos/**/*.jpg

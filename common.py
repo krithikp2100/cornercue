@@ -18,7 +18,12 @@ def load(srcs, split, near_m):
     for i, r in enumerate(rows):
         X[i] = cv2.resize(cv2.cvtColor(cv2.imread(os.path.join(r["src"], r["image"])), cv2.COLOR_BGR2RGB), (W, H), interpolation=cv2.INTER_AREA)
     num = lambda k: np.array([float(r[k]) if r[k] else np.nan for r in rows], np.float32)
-    L = dict(y=states_of(num("corner_dist_m"), near_m), d=num("corner_dist_m"), h=num("cam_height_m"), width=num("street_width_m"), far=num("far_kerb_dist_m"),
+    roll = np.array([float(r.get("roll_deg") or 0) for r in rows], np.float32)                                 # older renders did not save the roll (0.8 deg sd)
+    moved = np.zeros(len(rows), np.float32); d = num("corner_dist_m")                                          # metres walked since the previous frame of the clip
+    for i in range(1, len(rows)):
+        if (rows[i]["src"], rows[i]["clip"]) == (rows[i - 1]["src"], rows[i - 1]["clip"]):
+            moved[i] = float(rows[i]["moved_m"]) if rows[i].get("moved_m") else np.nan_to_num(d[i - 1] - d[i])
+    L = dict(y=states_of(num("corner_dist_m"), near_m), d=num("corner_dist_m"), h=num("cam_height_m"), width=num("street_width_m"), far=num("far_kerb_dist_m"), pitch=num("pitch_deg"), roll=roll, moved=moved,
              clip=np.array([f'{r["src"]}|{r["clip"]}' for r in rows]))
     return X, L, rows
 
@@ -54,7 +59,14 @@ def state_from_distance(P, d, near_m):
     return np.where(P[:, 0] > 0.5, 0, np.where(d < 0, 3, np.where(d <= near_m, 2, 1)))
 
 
+def crop169(f):
+    """centre crop of a taller photo (4:3) to 16:9; the lens axis stays in the middle"""
+    h, w = f.shape[:2]; k = round(w * H / W)
+    return f if h <= k else f[(h - k) // 2:(h - k) // 2 + k]
+
+
 def prepare(frames_bgr):
+    frames_bgr = [crop169(f) for f in frames_bgr]
     return np.stack([cv2.resize(cv2.cvtColor(f, cv2.COLOR_BGR2RGB), (W, H), interpolation=cv2.INTER_AREA) for f in frames_bgr])
 
 
