@@ -34,6 +34,8 @@ distance_m = ground-plane range sqrt(x^2 + z^2) from camera to the sign centre (
 x right / z forward), same target as train_distance.py. euclid_m is the full 3D distance.
 """
 import argparse, csv, json, math, os, sys
+sys.modules.setdefault("render_dataset", sys.modules[__name__])      # scenery.py imports the mesh helpers from here
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
     import bpy, bmesh
 except ModuleNotFoundError:
@@ -44,6 +46,7 @@ from mathutils import Matrix, Vector
 from bpy_extras.object_utils import world_to_camera_view
 
 CLASSES = ["stop", "intersection"]
+import scenery as SC
 REAL = {}          # realism options set from the command line / per clip (worn asphalt, winter trees)
 
 
@@ -68,7 +71,7 @@ def parse_args():
     ap.add_argument("--pitch-mean", type=float, default=0.0, help="camera pitch above level, degrees (phone held roughly level)")
     ap.add_argument("--pitch-sigma", type=float, default=0.7, help="frame-to-frame pitch spread, degrees. The junction's distance cue is the box bottom's "
                     "height below the horizon, so it is the main error source for the intersection class: keep it small (iPhone Level overlay)")
-    ap.add_argument("--approach-dists", default="", help="demo mode: comma-separated forward distances (m) from the camera to the near crosswalk edge; "
+    ap.add_argument("--approach-dists", default="", help="demo mode: comma-separated forward distances (m) from the camera to the corner (cross-street kerb line); "
                     "renders one image per distance per intersection clip (demo_<clip>_<dist>m.png), no labels")
     ap.add_argument("--approach-dataset", action="store_true",
                     help="approach mode: no boxes. Each frame is labelled with the walker's forward distance to the CORNER where the sidewalk meets "
@@ -91,6 +94,22 @@ def parse_args():
     ap.add_argument("--overcast-prob", type=float, default=0.3, help="share of clips under a flat overcast sky")
     ap.add_argument("--far-none-frac", type=float, default=0.0,
                     help="approach mode: share of clips set in a residential street whose first junction is 35-80 m ahead (state 'none')")
+    ap.add_argument("--photo-assets", default="", help="folder made by tools/fetch_assets.py: use photographic PBR textures (asphalt, concrete, grass, "
+                    "siding, brick, roofs, bark) and real overcast HDRI skies instead of procedural noise")
+    ap.add_argument("--hdri-exposure-lo", type=float, default=-0.75, help="photo mode: exposure range (stops) for HDRI-lit frames; calibrate against real photos")
+    ap.add_argument("--hdri-exposure-hi", type=float, default=-0.05)
+    ap.add_argument("--sign-prob", type=float, default=1.0, help="share of junction clips with stop signs at the corners (real corners often have none; a sign on every "
+                    "corner is a shortcut for the model). Layout rng is unaffected")
+    ap.add_argument("--street-width", type=float, nargs=2, default=(6.0, 13.0), help="cross-street width range, kerb to kerb (m), residential")
+    ap.add_argument("--signal-street-width", type=float, nargs=2, default=(8.0, 15.0), help="same for junctions with traffic lights")
+    ap.add_argument("--cam-height", type=float, nargs=2, default=(1.2, 1.8), help="phone height range (m), one value per clip")
+    ap.add_argument("--pitch-clip-sigma", type=float, default=1.6, help="spread of the walker's habitual phone tilt, one value per clip (deg); --pitch-sigma is added per frame")
+    ap.add_argument("--signal-prob", type=float, default=0.0, help="share of residential-geometry junctions with traffic lights (mast arms, pedestrian heads) instead of stop signs")
+    ap.add_argument("--lighting", default="overcast:1", help="photo mode: weights, e.g. overcast:.35,sunny:.25,lowsun:.12,dusk:.12,night:.16")
+    ap.add_argument("--wet-prob", type=float, default=0.0, help="photo mode: share of overcast / dusk / night clips with wet asphalt")
+    ap.add_argument("--tactile-prob", type=float, default=0.6, help="share of ramped residential junctions with ADA truncated-dome tiles (red / yellow / dark grey)")
+    ap.add_argument("--cam-override", default="", help="debug: 'x,dy,z,pitch_deg,yaw_deg' -> camera at world x, dy metres before the cross-street kerb, height z (inspect geometry)")
+    ap.add_argument("--patch-prob", type=float, default=0.6, help="photo mode: share of clips whose road has rectangular darker repair patches")
     ap.add_argument("--seed", type=int, default=0)
     a = ap.parse_args(argv)
     a.out = os.path.abspath(a.out)   # Blender resolves relative render paths against the drive root
@@ -143,6 +162,7 @@ def jpeg_artifacts(rgb_, quality):
 
 
 def phone_look(path, rng, glare_prob=0.4, jpeg=True):
+    dark = REAL.get("light") in ("dusk", "night")
     """Make a clean path-traced frame look like a phone photo: sun veiling glare + highlight bloom (some frames),
     shadow-weighted luminance + chroma noise, the mild over-sharpening phone ISPs apply, and JPEG block artifacts.
     Works in the saved (display-referred) 8-bit space."""
@@ -158,7 +178,7 @@ def phone_look(path, rng, glare_prob=0.4, jpeg=True):
         warm = np.array([1.0, 0.96, 0.88], np.float32)
         rgb_ = rgb_ * (1 - 0.5 * veil[:, None, None]) + (bloom * 0.6 + veil[:, None, None]) * warm
     lum = rgb_.mean(-1, keepdims=True)
-    sig = rng.uniform(0.004, 0.012)
+    sig = rng.uniform(0.004, 0.012) * (1.8 if dark else 1.0)
     noise = rng.normal(0, 1, (h, w, 1)) * sig * (1.3 - 0.7 * lum) + rng.normal(0, 1, (h, w, 3)) * sig * 0.35
     pad = np.pad(rgb_, ((1, 1), (1, 1), (0, 0)), mode="edge")        # 3x3 binomial blur for the unsharp mask
     blur = (pad[:-2, :-2] + 2 * pad[:-2, 1:-1] + pad[:-2, 2:] + 2 * pad[1:-1, :-2] + 4 * pad[1:-1, 1:-1] + 2 * pad[1:-1, 2:]
@@ -177,9 +197,141 @@ def rgb(h):  # 0xRRGGBB (sRGB) -> linear
     return tuple(((v + 0.055) / 1.055) ** 2.4 if v > 0.04045 else v / 12.92 for v in c) + (1,)
 
 
+IMGCACHE = {}
+HDRI_MEAN = {}      # mean sky luminance per HDRI, to equalise brightness across skies
+
+
+def load_img(path, noncolor=False):
+    im = IMGCACHE.get(path)
+    if im is None:
+        im = bpy.data.images.load(path); im.use_fake_user = True       # fake user: survives the per-clip orphan purge
+        im.colorspace_settings.name = "Non-Color" if noncolor else "sRGB"
+        IMGCACHE[path] = im
+    return im
+
+
+# colour grading per texture role (Poly Haven diffuse maps are warm/brown): saturation, value, tint. Matched to the real-street video.
+ROLE_STYLE = {"asphalt": (0.30, 1.25, (1, 1, 1)), "concrete": (0.50, 0.95, (1.0, 0.96, 0.88)), "grass": (1.35, 0.8, (1, 1, 1)),
+              "brick": (0.85, 0.9, (1, 1, 1)), "siding": (0.9, 1.0, (1, 1, 1)), "roof": (0.35, 0.8, (1, 1, 1)),
+              "bark": (0.4, 0.7, (1, 1, 1)), "tactile": (0.9, 1.0, (1, 1, 1))}
+
+
 class Mats:
-    def __init__(self, rng):
+    def __init__(self, rng, arng=None):
         self.rng, self.cache = rng, {}
+        self.arng = arng if arng is not None else np.random.default_rng(0)     # asset choices: separate stream, layout rng untouched
+        self.pick = {}
+
+    def has_photo(self):
+        return bool(REAL.get("assets"))
+
+    def photo(self, role, tile, tag="", tint=None, joints=0.0, rough_mul=1.0, bump=0.3, patches=0.0, aid=None, hue=None, sat=None, val=None, island=False):
+        """Photographic PBR material (Poly Haven, CC0): box-projected in object space so every face of a slab/curb/wall is textured, two
+        rotated samples at different scales blended by noise (hides the repeat), low-frequency dirt, optional expansion joints / repair patches."""
+        ids = REAL["assets"]["manifest"]["textures"][role]
+        if aid is None:
+            aid = self.pick.setdefault(role + tag, ids[int(self.arng.integers(len(ids)))])
+        key = f"ph_{role}{tag}_{aid}_{tile}_{joints}_{patches}_{tint}_{hue}_{sat}_{val}_{island}"
+        if key in self.cache:
+            return self.cache[key]
+        root = REAL["assets"]["dir"]
+        m = bpy.data.materials.new(key); m.use_nodes = True
+        nt, b = m.node_tree, m.node_tree.nodes["Principled BSDF"]
+        tc = nt.nodes.new("ShaderNodeTexCoord")
+
+        def img(kind, scale, rot, off):
+            mp = nt.nodes.new("ShaderNodeMapping")
+            mp.inputs["Scale"].default_value = (1 / scale,) * 3
+            mp.inputs["Rotation"].default_value = (0, 0, rot); mp.inputs["Location"].default_value = off
+            nt.links.new(tc.outputs["Object"], mp.inputs["Vector"])
+            t = nt.nodes.new("ShaderNodeTexImage")
+            t.image = load_img(f"{root}/tex/{role}/{aid}/{kind}.jpg", noncolor=(kind != "diff"))
+            t.projection, t.projection_blend, t.interpolation = "BOX", 0.2, "Linear"
+            nt.links.new(mp.outputs[0], t.inputs["Vector"])
+            return t
+        ar = self.arng
+        rot, off = float(ar.uniform(0.3, 1.2)), tuple(float(v) for v in ar.uniform(0, 5, 3))
+        d1, d2 = img("diff", tile, 0.0, (0, 0, 0)), img("diff", tile * 1.37, rot, off)
+        r1, r2 = img("rough", tile, 0.0, (0, 0, 0)), img("rough", tile * 1.37, rot, off)
+        nz = nt.nodes.new("ShaderNodeTexNoise"); nz.inputs["Scale"].default_value = 0.6 / tile * 4; nz.inputs["Detail"].default_value = 2
+        nt.links.new(tc.outputs["Object"], nz.inputs["Vector"])
+        mr = nt.nodes.new("ShaderNodeMapRange"); mr.inputs["From Min"].default_value, mr.inputs["From Max"].default_value = 0.4, 0.6
+        nt.links.new(nz.outputs["Fac"], mr.inputs["Value"])
+
+        def mix(a_, b_, blend="MIX", fac=None, dtype="RGBA"):
+            x = nt.nodes.new("ShaderNodeMix"); x.data_type = dtype; x.blend_type = blend
+            if fac is None:
+                x.inputs[0].default_value = 1.0
+            elif isinstance(fac, (int, float)):
+                x.inputs[0].default_value = fac
+            else:
+                nt.links.new(fac, x.inputs[0])
+            ia, ib = (6, 7) if dtype == "RGBA" else (2, 3)
+            for slot, src in ((ia, a_), (ib, b_)):
+                if isinstance(src, (tuple, list)):
+                    x.inputs[slot].default_value = src
+                else:
+                    nt.links.new(src, x.inputs[slot])
+            return x.outputs[2] if dtype == "RGBA" else x.outputs[0]
+        col = mix(d1.outputs["Color"], d2.outputs["Color"], fac=mr.outputs["Result"])
+        rgh = mix(r1.outputs["Color"], r2.outputs["Color"], fac=mr.outputs["Result"])
+        dirt = nt.nodes.new("ShaderNodeTexNoise"); dirt.inputs["Scale"].default_value = 0.9; dirt.inputs["Detail"].default_value = 5
+        nt.links.new(tc.outputs["Object"], dirt.inputs["Vector"])
+        dm = nt.nodes.new("ShaderNodeMapRange"); dm.inputs["To Min"].default_value, dm.inputs["To Max"].default_value = 0.78, 1.12
+        nt.links.new(dirt.outputs["Fac"], dm.inputs["Value"])
+        sc = nt.nodes.new("ShaderNodeVectorMath"); sc.operation = "SCALE"
+        nt.links.new(col, sc.inputs[0]); nt.links.new(dm.outputs["Result"], sc.inputs["Scale"])
+        col = sc.outputs[0]
+        rsat, rval, rtint = ROLE_STYLE[role]
+        sat, val = (rsat if sat is None else sat), (rval if val is None else val)
+        if hue is None:                                   # olive/brown Poly Haven grass -> lawn green (hue 0.5 = unchanged)
+            hue = 0.62 if role == "grass" else 0.5
+        hs = nt.nodes.new("ShaderNodeHueSaturation")
+        hs.inputs["Hue"].default_value = hue
+        hs.inputs["Saturation"].default_value, hs.inputs["Value"].default_value = sat, val
+        nt.links.new(col, hs.inputs["Color"]); col = hs.outputs["Color"]
+        tint = tuple(a_ * b_ for a_, b_ in zip(rtint, tint)) if tint is not None else (rtint if rtint != (1, 1, 1) else None)
+        if tint is not None:
+            col = mix(col, tuple(tint) + (1,), "MULTIPLY")
+        if joints:
+            br = nt.nodes.new("ShaderNodeTexBrick"); br.offset = 0.0
+            br.inputs["Scale"].default_value = 1.0 / joints
+            br.inputs["Brick Width"].default_value, br.inputs["Row Height"].default_value = 1.0, 1.0
+            br.inputs["Mortar Size"].default_value, br.inputs["Mortar Smooth"].default_value = 0.008, 0.4
+            br.inputs["Color1"].default_value = br.inputs["Color2"].default_value = (1, 1, 1, 1)
+            br.inputs["Mortar"].default_value = (0.22, 0.22, 0.22, 1)
+            nt.links.new(tc.outputs["Object"], br.inputs["Vector"])
+            col = mix(col, br.outputs["Color"], "MULTIPLY")
+        if island:                                        # every sidewalk panel (mesh island) gets its own tone
+            ge = nt.nodes.new("ShaderNodeNewGeometry"); im_ = nt.nodes.new("ShaderNodeMapRange")
+            im_.inputs["To Min"].default_value, im_.inputs["To Max"].default_value = 0.78, 1.12
+            nt.links.new(ge.outputs["Random Per Island"], im_.inputs["Value"])
+            sv = nt.nodes.new("ShaderNodeVectorMath"); sv.operation = "SCALE"
+            nt.links.new(col, sv.inputs[0]); nt.links.new(im_.outputs["Result"], sv.inputs["Scale"]); col = sv.outputs[0]
+        if patches:                                       # axis-aligned rectangles: 1-D noise in x AND in y, thresholded, ANDed
+            sep = nt.nodes.new("ShaderNodeSeparateXYZ"); nt.links.new(tc.outputs["Object"], sep.inputs[0])
+            masks = []
+            for ax, w in (("X", float(ar.uniform(0, 50))), ("Y", float(ar.uniform(0, 50)))):
+                n1 = nt.nodes.new("ShaderNodeTexNoise"); n1.noise_dimensions = "1D"
+                n1.inputs["Scale"].default_value = float(ar.uniform(0.18, 0.3)); n1.inputs["Detail"].default_value = 0.0
+                ad = nt.nodes.new("ShaderNodeMath"); ad.operation = "ADD"; ad.inputs[1].default_value = w
+                nt.links.new(sep.outputs[ax], ad.inputs[0]); nt.links.new(ad.outputs[0], n1.inputs["W"])
+                mk_ = nt.nodes.new("ShaderNodeMapRange"); mk_.inputs["From Min"].default_value = 0.53 - 0.03 * patches
+                mk_.inputs["From Max"].default_value = mk_.inputs["From Min"].default_value + 0.012
+                nt.links.new(n1.outputs["Fac"], mk_.inputs["Value"]); masks.append(mk_.outputs["Result"])
+            pm = nt.nodes.new("ShaderNodeMath"); pm.operation = "MULTIPLY"
+            nt.links.new(masks[0], pm.inputs[0]); nt.links.new(masks[1], pm.inputs[1])
+            col = mix(col, (0.45, 0.45, 0.47, 1), "MULTIPLY", fac=pm.outputs[0])
+            rgh = mix(rgh, (0.8, 0.8, 0.8, 1), fac=pm.outputs[0])
+        nt.links.new(col, b.inputs["Base Color"])
+        if rough_mul != 1.0:
+            rm = nt.nodes.new("ShaderNodeMath"); rm.operation = "MULTIPLY"; rm.use_clamp = True; rm.inputs[1].default_value = rough_mul
+            nt.links.new(rgh, rm.inputs[0]); rgh = rm.outputs[0]
+        nt.links.new(rgh, b.inputs["Roughness"])
+        bp = nt.nodes.new("ShaderNodeBump"); bp.inputs["Strength"].default_value = bump; bp.inputs["Distance"].default_value = 0.01
+        nt.links.new(rgh, bp.inputs["Height"]); nt.links.new(bp.outputs["Normal"], b.inputs["Normal"])
+        self.cache[key] = m
+        return m
 
     def principled(self, name, color, rough=0.6, metal=0.0, coat=0.0, noise=0.0, bump=0.0, scale=40.0):
         if name in self.cache:
@@ -216,6 +368,9 @@ class Mats:
     def concrete_slabs(self, name, slab=1.5, shade=0.5):
         """Sidewalk: concrete with expansion joints every `slab` metres plus grain and dirt."""
         if name in self.cache:
+            return self.cache[name]
+        if self.has_photo():
+            self.cache[name] = self.photo("concrete", 2.0, "walk", joints=slab, rough_mul=1.0, bump=0.35)
             return self.cache[name]
         m = bpy.data.materials.new(name); m.use_nodes = True
         nt, b = m.node_tree, m.node_tree.nodes["Principled BSDF"]
@@ -322,10 +477,40 @@ class Mats:
         self.cache["asphalt_w"] = m
         return m
 
+    def worn_paint(self, name, color):
+        """road paint worn through to the asphalt: noise-driven alpha"""
+        if name in self.cache:
+            return self.cache[name]
+        m = bpy.data.materials.new(name); m.use_nodes = True
+        nt, b = m.node_tree, m.node_tree.nodes["Principled BSDF"]
+        b.inputs["Base Color"].default_value = color; b.inputs["Roughness"].default_value = 0.85
+        tc = nt.nodes.new("ShaderNodeTexCoord"); out = []
+        for sc_, lo, hi in ((55.0, 0.24, 0.50), (1.6, 0.22, 0.50)):      # chips; large worn areas
+            n = nt.nodes.new("ShaderNodeTexNoise"); n.inputs["Scale"].default_value = sc_; n.inputs["Detail"].default_value = 9
+            n.inputs["Roughness"].default_value = 0.7
+            nt.links.new(tc.outputs["Object"], n.inputs["Vector"])
+            r = nt.nodes.new("ShaderNodeMapRange"); w = float(self.arng.uniform(-0.06, 0.05))
+            r.inputs["From Min"].default_value, r.inputs["From Max"].default_value = lo + w, hi + w
+            r.inputs["To Min"].default_value = 0.0 if sc_ > 5 else 0.55
+            nt.links.new(n.outputs["Fac"], r.inputs["Value"]); out.append(r.outputs["Result"])
+        mu = nt.nodes.new("ShaderNodeMath"); mu.operation = "MULTIPLY"
+        nt.links.new(out[0], mu.inputs[0]); nt.links.new(out[1], mu.inputs[1]); nt.links.new(mu.outputs[0], b.inputs["Alpha"])
+        self.cache[name] = m
+        return m
+
     def asphalt(self):
+        if self.has_photo() and REAL.get("wet"):
+            return self.photo("asphalt", 3.0, "road", patches=REAL.get("patches", 0.0), bump=0.25, rough_mul=0.42, val=0.7)
+        if self.has_photo():
+            t = self.pick.setdefault("asphalt_warm", float(self.arng.uniform(0.0, 1.0)))
+            return self.photo("asphalt", 3.0, "road", patches=REAL.get("patches", 0.0), bump=0.5, tint=(1.0, 1.0 - 0.07 * t, 1.0 - 0.17 * t))
         if REAL.get("worn"):
             return self.worn_asphalt()
         return self.principled("asphalt", rgb(0x2b2b2d) if self.rng.random() < .5 else rgb(0x3a3a3c), 0.9, noise=0.9, bump=0.6, scale=250)
+
+    def ph(self, fallback, role=None, tile=2.0, **kw):
+        """photographic material when --photo-assets is on, else the already-built procedural `fallback`"""
+        return self.photo(role, tile, **kw) if (role and self.has_photo()) else fallback
 
     def emissive_icon(self, name, img, strength):
         m = bpy.data.materials.new(name); m.use_nodes = True
@@ -333,7 +518,7 @@ class Mats:
         for n in list(nt.nodes):
             nt.nodes.remove(n)
         out = nt.nodes.new("ShaderNodeOutputMaterial")
-        em = nt.nodes.new("ShaderNodeEmission"); em.inputs["Strength"].default_value = strength
+        em = nt.nodes.new("ShaderNodeEmission"); em.inputs["Strength"].default_value = strength * REAL.get("emit", 1.0)
         tex = nt.nodes.new("ShaderNodeTexImage"); tex.image = img; tex.interpolation = "Linear"
         nt.links.new(tex.outputs["Color"], em.inputs["Color"]); nt.links.new(em.outputs[0], out.inputs["Surface"])
         return m
@@ -347,7 +532,7 @@ class Mats:
             nt.nodes.remove(n)
         out = nt.nodes.new("ShaderNodeOutputMaterial")
         em = nt.nodes.new("ShaderNodeEmission")
-        em.inputs["Color"].default_value = color; em.inputs["Strength"].default_value = strength
+        em.inputs["Color"].default_value = color; em.inputs["Strength"].default_value = strength * REAL.get("emit", 1.0)
         nt.links.new(em.outputs[0], out.inputs["Surface"])
         self.cache[name] = m
         return m
@@ -585,7 +770,7 @@ def build_vehicle_head(col, M, rng, parent, loc, yaw, lit):
     mk("veh_bp", box(0.68, 0.012, 1.38), black, col, (0, -bd / 2 + 0.016, 0), parent=root)
     for name, dz in (("red", pitch), ("yellow", 0.0), ("green", -pitch)):
         if name == lit:
-            mat = M.emissive_flat(f"lamp_on_{name}", rgb(LAMP_ON[name]), 4.5)
+            mat = M.emissive_flat(f"lamp_on_{name}", rgb(LAMP_ON[name]), 2.2)
         else:
             mat = M.principled(f"lamp_off_{name}", rgb(LAMP_OFF[name]), 0.12, 0.0, coat=0.8)
         mk(f"lamp_{name}", cylinder(0.145, 0.012, (0, -bd / 2 - 0.005, dz), 28, axis="y"), mat, col, parent=root)
@@ -684,8 +869,13 @@ def add_houses(col, M, rng, tf, parent, edge, side, s0, s1, curb, lot, gaps=()):
     bodies extend away from the street to edge + side*depth. curb = local x of the kerb, lot = (parkway, sidewalk)
     widths, tf(x, y) -> world (x, y) for trees. Houses keep out of the (g0, g1) gaps."""
     pw, swn = lot
+    if M.has_photo():
+        return SC.add_houses(col, M, rng, parent, edge, side, s0, s1, curb, lot, slab, gaps, REAL.get("shops", 0.0), REAL.get("windows", 0.0), REAL["drives"])
     conc = M.concrete_slabs("sidewalk", 1.5)
     shingle = M.principled("shingle", rgb(rng.choice([0x3b3b3d, 0x4a4540, 0x2c3036, 0x5a3d33])), 0.9, noise=0.8, bump=0.8, scale=220)
+    shingle = M.ph(shingle, "roof", 2.0, tag="roof", tint=(0.55, 0.55, 0.57), bump=0.6)
+    dark_drive = M.has_photo() and M.arng.random() < 0.4   # fresh black asphalt driveways are common in the real streets
+    drive_m = M.photo("asphalt", 2.5, "drive", tint=(0.4, 0.4, 0.42), bump=0.4) if dark_drive else conc
     y, n = s0 + rng.uniform(0, 3), 0
     while y < s1:
         w = rng.uniform(10, 16)
@@ -700,8 +890,14 @@ def add_houses(col, M, rng, tf, parent, edge, side, s0, s1, curb, lot, gaps=()):
         toward = -side                                       # outward normal of the front wall (to the street)
         if rng.random() < 0.2:
             wm = M.bricks(f"hbrick{n}_{y:.0f}", rgb(rng.choice([0x8e3b2c, 0x9c4a35, 0x7a3a2e, 0xa65c3f])))
+            if M.has_photo():
+                wm = M.photo("brick", 1.6, f"hb{n}_{y:.0f}", bump=0.6)
         else:
-            wm = M.principled(f"hwall{n}_{y:.0f}", rgb(rng.choice(HOUSE_WALLS)), 0.85, noise=0.3, bump=0.25, scale=120)
+            hw_ = rng.choice(HOUSE_WALLS)
+            wm = M.principled(f"hwall{n}_{y:.0f}", rgb(hw_), 0.85, noise=0.3, bump=0.25, scale=120)
+            if M.has_photo():
+                wc = [(((hw_ >> sh) & 255) / 255) * 0.55 + 0.45 for sh in (16, 8, 0)]      # pastel tint toward white, for the smooth render-style walls
+                wm = M.photo("siding", 2.0, f"hs{n}_{y:.0f}", tint=tuple(wc), bump=0.5)
         mk("house", box(depth, w, wallh, (fx + side * depth / 2, y + w / 2, wallh / 2)), wm, col, parent=parent)
         # gabled roof, ridge parallel to the street
         rise = (depth + 1.0) / 2 * rng.uniform(0.35, 0.5)
@@ -731,7 +927,9 @@ def add_houses(col, M, rng, tf, parent, edge, side, s0, s1, curb, lot, gaps=()):
                col, (fxs, gy, 1.05), parent=parent)
             dwid = gw + 0.4                                   # driveway: parkway apron + lawn run (the sidewalk is continuous)
             for a_, b_ in ((curb + side * 0.02, curb + side * pw), (curb + side * (pw + swn), fx)):
-                slab(col, "drive", conc, min(a_, b_), max(a_, b_), gy - dwid / 2, gy + dwid / 2, -0.1, 0.13, parent=parent)
+                slab(col, "drive", drive_m, min(a_, b_), max(a_, b_), gy - dwid / 2, gy + dwid / 2, -0.1, 0.158, parent=parent)
+                if parent is None:
+                    REAL.setdefault("drives", []).append((min(a_, b_), max(a_, b_), gy - dwid / 2, gy + dwid / 2))
         gl = bmesh.new()                                      # front windows
         xp = fx + toward * 0.012
         for fl in range(floors):
@@ -817,6 +1015,233 @@ def add_frontage(col, M, rng, parent, edge, side, s0, s1, gaps=(), depth=12.0):
         y += wd
 
 
+def np_mesh(name, V, F, mat, col, smooth=False):
+    """mesh object from vertex / face lists already in world coordinates"""
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(map(float, v)) for v in V], [], [tuple(map(int, f)) for f in F]); me.update()
+    if smooth:
+        me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
+    me.materials.append(mat)
+    o = bpy.data.objects.new(name, me); col.objects.link(o)
+    return o
+
+
+class Corner:
+    """One residential street corner in local coordinates: u = distance from the main-road kerb face, v = distance from the cross-street
+    kerb face. ONE height function z(u, v) drives kerb, ramp, sidewalk and grass, so they always meet; the grass mesh has the sidewalks cut
+    out, so it can never cover a ramp. Kerb radius R < parkway width: both ramps sit on the straight kerb and the corner label (v = 0) is exact."""
+    KW, TOP, LOW, RL, FL = 0.16, 0.15, 0.012, 1.5, 0.55      # kerb width, kerb top, dropped-kerb lip, ramp length, side flare width
+
+    def __init__(self, pw, U, Vmax, ramp, P):
+        self.pw, self.U, self.Vmax, self.ramp, self.P, self.R = pw, U, Vmax, ramp, P, pw - 0.15
+
+    def _s(self, w):                                          # 0 on the ramp, 1 beyond the flare (w = coordinate across the ramp)
+        t = np.clip(np.maximum(self.pw - w, w - self.U) / self.FL, 0, 1)
+        return t * t * (3 - 2 * t)
+
+    def z(self, u, v):
+        u, v = np.asarray(u, float), np.asarray(v, float)
+        if not self.ramp:
+            return np.full(np.broadcast(u, v).shape, self.TOP)
+        r = lambda d: self.LOW + (self.TOP - self.LOW) * np.clip((d - self.KW) / self.RL, 0, 1)
+        f = lambda across, d: r(d) + (self.TOP - r(d)) * self._s(across)
+        return np.minimum(f(u, v), f(v, u))
+
+    def inside(self, u, v, m=0.0):                            # on the block side of the (rounded) kerb, with margin m
+        R = self.R
+        arc = (u < R) & (v < R)
+        return np.where(arc, np.hypot(R - u, R - v) < R - m, (u > m) & (v > m))
+
+    def on_walk(self, u, v, m=0.0):
+        return ((u > self.pw - m) & (u < self.U + m)) | ((v > self.pw - m) & (v < self.U + m))
+
+    def mesh(self, name, V, F, mat, col, smooth=False):       # V rows = (u, v, z)
+        return np_mesh(name, [(*self.P(q[0], q[1]), q[2]) for q in V], F, mat, col, smooth)
+
+    def grid(self, us, vs, keep, name, mat, col):
+        R, r_in = self.R, self.R - self.KW + 0.02
+        UU, VV = np.meshgrid(us, vs, indexing="ij")
+        d = np.hypot(R - UU, R - VV); out = (UU < R) & (VV < R) & (d > r_in)
+        k = np.where(out, r_in / np.maximum(d, 1e-6), 1.0)    # pull vertices beyond the arc back under the kerb top
+        U2, V2 = np.where(out, R - (R - UU) * k, UU), np.where(out, R - (R - VV) * k, VV)
+        Z = self.z(U2, V2)
+        nu, nv = len(us), len(vs); F = []
+        for i in range(nu - 1):
+            for j in range(nv - 1):
+                if out[i, j] and out[i + 1, j] and out[i, j + 1] and out[i + 1, j + 1]:
+                    continue
+                if keep((us[i] + us[i + 1]) / 2, (vs[j] + vs[j + 1]) / 2):
+                    F.append((i * nv + j, (i + 1) * nv + j, (i + 1) * nv + j + 1, i * nv + j + 1))
+        if F:
+            self.mesh(name, np.stack([U2.ravel(), V2.ravel(), Z.ravel()], 1), F, mat, col)
+
+    def lines(self, end):
+        fine = np.arange(self.KW - 0.02, self.U + 1.0, 0.12)
+        must = [self.pw, self.U, self.pw - self.FL, self.U + self.FL, self.KW + self.RL]
+        fine = [f for f in fine if min(abs(f - m) for m in must) > 0.04]
+        return np.array(sorted(fine + must + list(np.linspace(self.U + 1.5, end, 8))))
+
+    def build(self, col, M, grass, walk, ramp_m, kerb, asp, tact, flare):
+        pw, U, R, KW, RL = self.pw, self.U, self.R, self.KW, self.RL
+        us, vs = self.lines(60.0), self.lines(self.Vmax)
+        wing = lambda u, v: flare and self.ramp and ((v < KW + RL and pw - self.FL < u < U + self.FL) or (u < KW + RL and pw - self.FL < v < U + self.FL))
+        walk_at = lambda u, v: pw < u < U or pw < v < U
+        self.grid(us, vs, lambda u, v: not walk_at(u, v) and not wing(u, v), "lawn", grass, col)
+        if flare and self.ramp:
+            self.grid(us, vs, lambda u, v: wing(u, v) and not walk_at(u, v), "flare", ramp_m, col)
+        # sidewalk panels: separate slabs with real joints (each a mesh island); first one on each side is the ramp
+        g, start = 0.007, KW + (RL if self.ramp else 0.0)
+        PV, PF, base = [], [], []
+        def panel(u0, u1, v0, v1):
+            n = len(PV); u0, u1, v0, v1 = u0 + g, u1 - g, v0 + g, v1 - g
+            z1 = self.TOP + float(M.arng.normal(0, 0.002))
+            for zz in (z1, 0.05):
+                PV.extend([(u0, v0, zz), (u1, v0, zz), (u1, v1, zz), (u0, v1, zz)])
+            PF.append((n, n + 1, n + 2, n + 3)); PF.extend((n + i, n + (i + 1) % 4, n + 4 + (i + 1) % 4, n + 4 + i) for i in range(4))
+        def cuts(a_, b_, L):
+            k = max(1, int(round((b_ - a_) / L))); return np.linspace(a_, b_, k + 1)
+        L = float(M.arng.uniform(1.3, 1.7))
+        rows = [c for c in (cuts(start, pw, L) if pw - start > 0.25 else [start, pw])]
+        for q0, q1 in zip(rows[:-1], rows[1:]):
+            panel(pw, U, q0, q1); panel(q0, q1, pw, U)
+        panel(pw, U, pw, U)
+        for end, along_v in ((self.Vmax, True), (60.0, False)):
+            c = cuts(U, end, L)
+            for q0, q1 in zip(c[:-1], c[1:]):
+                panel(pw, U, q0, q1) if along_v else panel(q0, q1, pw, U)
+        self.mesh("walk", PV, PF, walk, col)
+        dark = M.principled("joint", rgb(0x3a352d), 0.95)      # soil at the bottom of the joints
+        for q in ((pw, U, start, self.Vmax), (start, pw, pw, U), (U, 60.0, pw, U)):
+            self.mesh("walk_bed", [(q[0], q[2], .138), (q[1], q[2], .138), (q[1], q[3], .138), (q[0], q[3], .138)], [(0, 1, 2, 3)], dark, col)
+        if self.ramp:
+            for swap in (False, True):
+                sw_ = (lambda a_, d_: (d_, a_)) if swap else (lambda a_, d_: (a_, d_))
+                ds = [KW - 0.005, KW + RL]
+                V = [(*sw_(a_, d_), float(self.z(*sw_(a_, d_)))) for a_, d_ in ((pw, ds[0]), (U, ds[0]), (U, ds[1]), (pw, ds[1]))]
+                self.mesh("ramp", V, [(0, 1, 2, 3)], ramp_m, col)
+                if tact is not None:
+                    self.tactile(sw_, tact, col)
+        # kerb + gutter pan: one profile swept round the corner; the top drops to the road at each ramp
+        fine = lambda e: [q for q in self.lines(e) if q > R] + [e]
+        path = [(0.0, q, 1.0, 0.0) for q in sorted(set(fine(self.Vmax)), reverse=True)]                 # (u, v, inward normal)
+        path += [(R - R * math.cos(t), R - R * math.sin(t), math.cos(t), math.sin(t)) for t in np.linspace(0, math.pi / 2, 25)]
+        path += [(q, 0.0, 0.0, 1.0) for q in sorted(set(fine(60.0)))]
+        V, F, m = [], [], 8
+        for u, v, nu_, nv_ in path:
+            h = self.TOP if not self.ramp else self.LOW + (self.TOP - self.LOW) * float(self._s(u) if v < 1e-6 else self._s(v) if u < 1e-6 else min(self._s(u), self._s(v)))
+            k = max(h - 0.012, 0.004)
+            for d, zz in ((-0.40, -0.03), (-0.40, 0.010), (-0.02, 0.007), (0.0, min(0.02, k)), (0.012, k), (0.035, h), (KW, h), (KW, -0.05)):
+                V.append((u + nu_ * d, v + nv_ * d, zz))
+        for i in range(len(path) - 1):
+            F.extend((i * m + j, (i + 1) * m + j, (i + 1) * m + j + 1, i * m + j + 1) for j in range(m - 1))
+        self.mesh("kerb", V, F, kerb, col)
+        # asphalt between the straight road edges and the rounded kerb
+        self.mesh("corner_asphalt", [(-0.02, -0.02, 0), (R, -0.02, 0), (R, R, 0), (-0.02, R, 0)], [(0, 1, 2, 3)], asp, col)
+
+    def tactile(self, sw_, mat, col):
+        """ADA detectable warning tile: 0.6 m deep, full ramp width, at the road edge, real truncated domes on a 60 mm grid"""
+        a0, a1, d0, d1 = self.pw + 0.04, self.U - 0.04, self.KW + 0.03, self.KW + 0.64
+        hz = lambda d: self.LOW + (self.TOP - self.LOW) * (d - self.KW) / self.RL
+        V = [(*sw_(a_, d_), hz(d_) + 0.005) for a_, d_ in ((a0, d0), (a1, d0), (a1, d1), (a0, d1))]; F = [(0, 1, 2, 3)]
+        for a_ in np.arange(a0 + 0.035, a1 - 0.02, 0.06):
+            for d_ in np.arange(d0 + 0.035, d1 - 0.02, 0.06):
+                n = len(V)
+                for r_, dz in ((0.0125, 0.005), (0.007, 0.0105)):
+                    for q in range(8):
+                        c, s_ = r_ * math.cos(q * math.pi / 4), r_ * math.sin(q * math.pi / 4)
+                        V.append((*sw_(a_ + c, d_ + s_), hz(d_ + s_) + dz))
+                F.extend((n + q, n + (q + 1) % 8, n + 8 + (q + 1) % 8, n + 8 + q) for q in range(8)); F.append(tuple(range(n + 8, n + 16)))
+        self.mesh("tactile", V, F, mat, col)
+
+    def blades(self, col, rng, mat, umax, vmin, vmax, density, flare, drives):
+        """actual grass blades near the walker's path (off the sidewalk, ramps and driveways)"""
+        n = int(umax * (vmax - vmin) * density)
+        u, v = rng.uniform(0, umax, n), rng.uniform(vmin, vmax, n)
+        ok = self.inside(u, v, self.KW + 0.01) & ~self.on_walk(u, v, 0.012)
+        if flare and self.ramp:
+            for a_, d_ in ((u, v), (v, u)):
+                ok &= ~((d_ < self.KW + self.RL) & (a_ > self.pw - self.FL) & (a_ < self.U + self.FL))
+        ok &= rng.random(n) < np.clip((umax - u) / (0.6 * umax), 0, 1) * np.clip((vmax - v) / 8.0, 0, 1)
+        X, Y = self.P(u, v)
+        for x0, x1, y0_, y1_ in drives:
+            ok &= ~((X > x0) & (X < x1) & (Y > y0_) & (Y < y1_))
+        u, v, X, Y = u[ok], v[ok], X[ok], Y[ok]; n = len(u)
+        Z, th, h = self.z(u, v), rng.uniform(0, 2 * math.pi, n), rng.uniform(0.025, 0.06, n)
+        w, lean, la = rng.uniform(0.003, 0.006, n), rng.uniform(0, 0.035, n), rng.uniform(0, 2 * math.pi, n)
+        V = np.empty((n, 3, 3))
+        V[:, 0] = np.stack([X - w * np.cos(th), Y - w * np.sin(th), Z - 0.004], 1); V[:, 1] = np.stack([X + w * np.cos(th), Y + w * np.sin(th), Z - 0.004], 1)
+        V[:, 2] = np.stack([X + lean * np.cos(la), Y + lean * np.sin(la), Z + h], 1)
+        tri_mesh("blades", V, mat, col, up=True)
+
+
+def tri_mesh(name, V, mat, col, up=False):
+    """fast mesh from an (n, 3, 3) array of separate triangles"""
+    n = len(V); me = bpy.data.meshes.new(name)
+    me.vertices.add(3 * n); me.vertices.foreach_set("co", V.astype(np.float32).ravel())
+    me.loops.add(3 * n); me.loops.foreach_set("vertex_index", np.arange(3 * n, dtype=np.int32))
+    me.polygons.add(n); me.polygons.foreach_set("loop_start", np.arange(0, 3 * n, 3, dtype=np.int32))
+    me.update(calc_edges=True); me.materials.append(mat)
+    if up:
+        me.polygons.foreach_set("use_smooth", [True] * n)
+        me.normals_split_custom_set(np.tile(np.array([[0.0, 0.0, 1.0]], np.float32), (3 * n, 1)))
+    col.objects.link(bpy.data.objects.new(name, me))
+
+
+def blade_material(grass):
+    """the lawn material plus translucency: thin blades let light through instead of going black when seen from behind"""
+    m = grass.copy(); m.name = "blade"; nt = m.node_tree
+    b, out = nt.nodes["Principled BSDF"], next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+    for l in list(b.inputs["Normal"].links):
+        nt.links.remove(l)
+    tr, mx = nt.nodes.new("ShaderNodeBsdfTranslucent"), nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(b.inputs["Base Color"].links[0].from_socket, tr.inputs["Color"])
+    mx.inputs[0].default_value = 0.5
+    nt.links.new(b.outputs[0], mx.inputs[1]); nt.links.new(tr.outputs[0], mx.inputs[2]); nt.links.new(mx.outputs[0], out.inputs["Surface"])
+    return m
+
+
+def leaf_material(M):
+    m = bpy.data.materials.new("litter"); m.use_nodes = True
+    nt, b = m.node_tree, m.node_tree.nodes["Principled BSDF"]
+    ge, cr = nt.nodes.new("ShaderNodeNewGeometry"), nt.nodes.new("ShaderNodeValToRGB")
+    e = cr.color_ramp.elements; e[0].color, e[1].color = rgb(0x4a3018), rgb(0xb98a4a)
+    e.new(0.5).color = rgb(0x8a5a2c)
+    nt.links.new(ge.outputs["Random Per Island"], cr.inputs["Fac"]); nt.links.new(cr.outputs["Color"], b.inputs["Base Color"])
+    b.inputs["Roughness"].default_value = 0.8
+    return m
+
+
+def add_litter(col, M, C, lawn_m2, gutter_m, umax, vmin, vmax):
+    """fallen leaves: thin on lawn / sidewalk (per m2), drifts along both gutters (per m)"""
+    r = M.arng; n_lawn, n_main = int(lawn_m2 * umax * (vmax - vmin)), int(gutter_m * (vmax - vmin)); n_gutter = n_main + (int(gutter_m * umax) if vmin == 0 else 0)
+    u, v = r.uniform(0, umax, n_lawn), r.uniform(vmin, vmax, n_lawn)
+    ok = C.inside(u, v, 0.02); u, v = u[ok], v[ok]; z = C.z(u, v) + np.where(C.on_walk(u, v), 0.006, 0.04)
+    flip = np.arange(n_gutter) < n_main; g = np.where(flip, r.uniform(vmin, vmax, n_gutter), r.uniform(0, umax, n_gutter)); d = -np.abs(r.normal(0, 0.10, n_gutter)) - 0.02
+    g = np.maximum(g, C.R)
+    u, v, z = np.concatenate([u, np.where(flip, d, g)]), np.concatenate([v, np.where(flip, g, d)]), np.concatenate([z, np.full(n_gutter, 0.016)])
+    X, Y = C.P(u, v); n = len(u); th, sz = r.uniform(0, 2 * math.pi, n), r.uniform(0.025, 0.06, n)
+    V = np.empty((n, 3, 3))
+    for k, (da, q) in enumerate(((0, 1.0), (2.3, 0.7), (4.0, 0.7))):
+        V[:, k] = np.stack([X + q * sz * np.cos(th + da), Y + q * sz * np.sin(th + da), z + r.uniform(0, 0.015, n)], 1)
+    tri_mesh("litter", V, leaf_material(M), col)
+
+
+def add_tar_seals(col, M, x0, x1, y0, y1, n):
+    """dark crack-sealant ribbons wandering over the asphalt"""
+    r = M.arng; V, F = [], []
+    for _ in range(n):
+        x, y, a_, w = r.uniform(x0, x1), r.uniform(y0, y1), r.uniform(0, 2 * math.pi), r.uniform(0.02, 0.045)
+        base = len(V); k = int(r.integers(10, 45))
+        for i in range(k):
+            ww = w * r.uniform(0.7, 1.3)
+            for sg in (-1, 1):
+                V.append((min(max(x - sg * ww * math.sin(a_), x0), x1), min(max(y + sg * ww * math.cos(a_), y0), y1), 0.0055))
+            if i:
+                q = base + 2 * i; F.append((q - 2, q - 1, q + 1, q))
+            a_ += r.normal(0, 0.28); x += 0.14 * math.cos(a_); y += 0.14 * math.sin(a_)
+    np_mesh("tar", V, F, M.principled("tar", rgb(0x2b2b2d), 0.6), col)
+
+
 def build_world(col, M, rng, p):
     """Street along +y (road at x in [-road, 0]). With p["x"] a cross street is cut in at y = yi (4-way intersection);
     with p["hood"] as well, the surroundings are a US residential neighbourhood instead of downtown. Ground pieces never
@@ -829,6 +1254,9 @@ def build_world(col, M, rng, p):
     asp = M.asphalt()
     curb_m = M.principled("curb_m", rgb(0x8a8a88), 0.8, noise=0.5, bump=0.3, scale=80)
     yel, wht = M.principled("paint_y", rgb(0xd9a400), 0.7), M.principled("paint_w", rgb(0xdedede), 0.7, noise=0.3, bump=0.2, scale=120)
+    if M.has_photo():          # kerbs: weathered grey concrete; road paint: faded, worn through to the asphalt
+        curb_m = M.photo("concrete", 1.5, "curb", tint=(0.8, 0.8, 0.78), bump=0.4)
+        wht, yel = M.worn_paint("paint_w_worn", rgb(0xcfcdc2)), M.worn_paint("paint_y_worn", rgb(0xb8942a))
     FOOT = (-0.25, 0.15)          # footway slab z-range (top at 0.15)
     LW, SLW = 0.3, 0.6            # crosswalk line / stop line width (12 in / 24 in)
     if X:
@@ -838,10 +1266,12 @@ def build_world(col, M, rng, p):
         g0, g1 = r0 - csw, r1 + csw
         armR, armL = (60.0, road + 60.0) if H else (sw + 12.0 + 45.0, road + sw2 + 12.0 + 45.0)
         road_gaps, foot_gaps = [(r0, r1)], [(g0, g1)]
+        curb_gaps = [(y0, y1)] if H else list(road_gaps)      # residential kerbs are built by Corner
     else:
-        road_gaps = foot_gaps = []
+        road_gaps = foot_gaps = curb_gaps = []
     for a_, b_ in seg(y0, y1, road_gaps):
         slab(col, "road", asp, -road, 0.1, a_, b_, -0.4, 0.0)
+    for a_, b_ in seg(y0, y1, curb_gaps):
         slab(col, "curb", curb_m, -0.16, 0.02, a_, b_, -0.005, 0.155)
         slab(col, "curb2", curb_m, -road - 0.02, -road + 0.16, a_, b_, -0.005, 0.155)
     if not H:
@@ -849,18 +1279,27 @@ def build_world(col, M, rng, p):
             slab(col, "sidewalk", conc, 0.0, sw, a_, b_, *FOOT)
             slab(col, "sidewalk2", conc, -road - sw2, -road, a_, b_, *FOOT)
             if p["verge"] > 0.05:
-                slab(col, "verge", M.principled("grass", rgb(0x3d5a2a), 0.95, noise=0.8, bump=1.0, scale=300), sw, sw + p["verge"], a_, b_, -0.28, 0.12)
+                slab(col, "verge", M.ph(M.principled("grass", rgb(0x3d5a2a), 0.95, noise=0.8, bump=1.0, scale=300), "grass", 1.5, tag="lawn"), sw, sw + p["verge"], a_, b_, -0.28, 0.12)
     if X:
         slab(col, "xroad", asp, -armL, armR, r0, r1, -0.4, 0.0)
         for xa, xb in ((-armL, -road), (0.0, armR)):
             if not H:                                         # footways of the cross street incl. the four corners
                 slab(col, "xwalkS", conc, xa, xb, g0, r0, *FOOT)
                 slab(col, "xwalkN", conc, xa, xb, r1, g1, *FOOT)
-            kgap = [(xcR - cw_w / 2 - 0.15, xcR + cw_w / 2 + 0.15)] if (H and p.get("ramp") and xa == 0.0) else \
-                   [(xcL - cw_w / 2 - 0.15, xcL + cw_w / 2 + 0.15)] if (H and p.get("ramp")) else []
-            for ka, kb in seg(xa, xb, kgap):
+            for ka, kb in ([] if H else [(xa, xb)]):
                 slab(col, "xcurbS", curb_m, ka, kb, r0 - 0.02, r0 + 0.16, -0.005, 0.155)
                 slab(col, "xcurbN", curb_m, ka, kb, r1 - 0.16, r1 + 0.02, -0.005, 0.155)
+        for _ in range(int(M.arng.integers(1, 4)) if (H and M.has_photo()) else 0):
+            mk("manhole", cylinder(0.32, 0.006, (M.arng.uniform(-road + 1, -1), yi + M.arng.uniform(-9, 9), 0.0), 32), M.principled("iron", rgb(0x3d3a37), 0.6, 0.5, noise=1.0, bump=0.8, scale=22), col)
+        if H and p.get("signal"):                             # signalised: double yellow centre line, white lane dashes on wide roads
+            so = H["pw"] + H["swn"] + 3.2
+            for lo_, hi_, ax_ in ((y0, r0 - so, 0), (r1 + so, y1, 0), (-armL, -road - so, 1), (so, armR, 1)):
+                mid, wid = (-road / 2, road) if ax_ == 0 else (yi, cs)
+                L_ = [(mid + d - 0.05, mid + d + 0.05, lo_, hi_, yel) for d in (-0.1, 0.1)]
+                if wid > 11:
+                    L_ += [(mid + d - 0.05, mid + d + 0.05, t, t + 3.0, wht) for d in (-wid / 4, wid / 4) for t in np.arange(lo_, hi_ - 3, 9.0)]
+                for a0, a1, b0, b1, m_ in L_:
+                    slab(col, "lane", m_, *((a0, a1, b0, b1) if ax_ == 0 else (b0, b1, a0, a1)), 0, 0.004)
         if not H:                                             # residential streets: no centre line
             for a_, b_ in seg(y0, y1, [(r0 - cw_w - 2.6, r1 + cw_w + 2.6)]):
                 for dx in (-0.07, 0.07):
@@ -868,23 +1307,26 @@ def build_world(col, M, rng, p):
             for a_, b_ in seg(-armL, armR, [(slL - 0.9, slR + 0.9)]):
                 for dy in (-0.07, 0.07):
                     slab(col, "cl", yel, a_, b_, yi + dy - 0.05, yi + dy + 0.05, 0, 0.004)
+        cwo = 0.2                                              # set-back of the main-road crosswalk from the cross-street kerb line
+        if H:                                                  # centre it on the cross-street sidewalk so the ramp and the crosswalk meet
+            cwo = max(0.2, H["pw"] + H["swn"] / 2 - cw_w / 2)
         # four marked crosswalks: two parallel lines along the walking direction, cw_w apart
         if p.get("ladder"):        # continental crosswalk: bars parallel to the traffic they stop, spaced along the walking direction
             bw, pitch = rng.uniform(0.4, 0.6), rng.uniform(0.9, 1.25)
             for xc in (xcR, xcL):                                  # across the cross street: bars along x
                 for yb in np.arange(r0 + 0.45, r1 - 0.3, pitch):
                     slab(col, "cw", wht, xc - cw_w / 2, xc + cw_w / 2, yb - bw / 2, yb + bw / 2, 0, 0.004)
-            for ya, yb_ in ((r0 - cw_w - 0.2, r0 - 0.2), (r1 + 0.2, r1 + cw_w + 0.2)):     # across the main road: bars along y
+            for ya, yb_ in ((r0 - cw_w - cwo, r0 - cwo), (r1 + cwo, r1 + cw_w + cwo)):     # across the main road: bars along y
                 for xb in np.arange(-road + 0.45, -0.3, pitch):
                     slab(col, "cw", wht, xb - bw / 2, xb + bw / 2, ya, yb_, 0, 0.004)
         else:
-            for yb in (r0 - 0.2 - LW / 2, r0 - cw_w - 0.2 + LW / 2, r1 + 0.2 + LW / 2, r1 + cw_w + 0.2 - LW / 2):
+            for yb in (r0 - cwo - LW / 2, r0 - cw_w - cwo + LW / 2, r1 + cwo + LW / 2, r1 + cw_w + cwo - LW / 2):
                 slab(col, "cw", wht, -road, 0.0, yb - LW / 2, yb + LW / 2, 0, 0.004)
             for xc in (xcR, xcL):
                 for xb in (xc - cw_w / 2 + LW / 2, xc + cw_w / 2 - LW / 2):
                     slab(col, "cw", wht, xb - LW / 2, xb + LW / 2, r0, r1, 0, 0.004)
         # 24 in stop lines, one per approach (right-hand traffic)
-        ysn, ysf = r0 - cw_w - 1.7, r1 + cw_w + 1.7
+        ysn, ysf = r0 - cw_w - cwo - 1.5, r1 + cw_w + cwo + 1.5
         slab(col, "stopline", wht, -road / 2 - 0.05, -0.05, ysn - SLW / 2, ysn + SLW / 2, 0, 0.004)
         slab(col, "stopline", wht, -road + 0.05, -road / 2 + 0.05, ysf - SLW / 2, ysf + SLW / 2, 0, 0.004)
         slab(col, "stopline", wht, slR - SLW / 2, slR + SLW / 2, yi + 0.1, r1 - 0.1, 0, 0.004)
@@ -899,32 +1341,37 @@ def build_world(col, M, rng, p):
     if H:
         pw, swn = H["pw"], H["swn"]
         U_ = pw + swn                              # kerb to outer edge of the sidewalk
-        grass = M.principled("grass", rgb(rng.choice([0x5a6532, 0x6a6c38, 0x50602d]) if p.get("bare") else rng.choice([0x3d5a2a, 0x4a6b2f, 0x56752f])), 0.95, noise=0.8, bump=1.0, scale=300)
-        tact = M.principled("tactile", rgb(0x8f4033), 0.85, noise=0.5, bump=0.8, scale=150) if rng.random() < 0.6 else conc
-        uc, hw = pw + swn / 2, cw_w / 2 + 0.15
-        for xs in (+1, -1):                        # four blocks: lawn everywhere, concrete corner pad + sidewalks on top
+        grass0 = M.principled("grass", rgb(rng.choice([0x5a6532, 0x6a6c38, 0x50602d]) if p.get("bare") else rng.choice([0x3d5a2a, 0x4a6b2f, 0x56752f])), 0.95, noise=0.8, bump=1.0, scale=300)
+        grass = M.ph(grass0, "grass", 1.5, tag="lawn", bump=0.6, **(dict(aid="grass_ground", hue=0.56, sat=0.85, val=0.9) if p.get("bare") else {}))
+        rng.random()                               # (kept: the layout stream used to draw the tactile choice here)
+        walk = M.photo("concrete", 2.0, "walk", bump=0.35, island=True) if M.has_photo() else conc
+        ramp_m = M.photo("concrete", 1.7, "ramp", bump=0.3, val=1.15) if M.has_photo() else conc       # ramps are often newer, lighter concrete
+        tact = None
+        if M.arng.random() < REAL.get("tactile_prob", 0.6):
+            c_ = M.arng.choice([0x7d4a40, 0x8a5145, 0x6e4038, 0xb8963a, 0x4a4a4c], p=[0.3, 0.25, 0.2, 0.15, 0.1])
+            tact = M.principled("tactile", rgb(int(c_)), 0.8, noise=0.7, bump=0.1, scale=9)
+        flare, corners = bool(M.arng.random() < 0.35), {}
+        REAL["corners"] = corners
+        for xs in (+1, -1):
             for ys in (+1, -1):
-                wx = lambda u0, u1, xs=xs: (u0, u1) if xs > 0 else (-road - u1, -road - u0)
-                wy = lambda v0, v1, ys=ys: (r1 + v0, r1 + v1) if ys > 0 else (r0 - v1, r0 - v0)
-                Vmax = (y1 - r1) if ys > 0 else (r0 - y0)
-                slab(col, "lawn", grass, *wx(0.02, 60.0), *wy(0.0, Vmax), -0.4, 0.10)
-                if p.get("ramp"):        # dropped kerb at the crosswalk: flat landing + a 1.2 m wedge down to the road (tactile pad)
-                    for u0, u1 in seg(0.0, U_, [(uc - hw, uc + hw)]):
-                        slab(col, "corner", conc, *wx(u0, u1), *wy(0.0, U_), *FOOT)
-                    slab(col, "ramp_flat", conc, *wx(uc - hw, uc + hw), *wy(1.2, U_), *FOOT)
-                    xa_, xb_ = wx(uc - hw, uc + hw)
-                    ya_, yb_ = wy(0.0, 1.2)
-                    mk("ramp", wedge(xa_, xb_, ya_ if ys > 0 else yb_, yb_ if ys > 0 else ya_), tact, col)
-                else:
-                    slab(col, "corner", conc, *wx(0.0, U_), *wy(0.0, U_), *FOOT)
-                slab(col, "walk_m", conc, *wx(pw, U_), *wy(U_, Vmax), *FOOT)
-                slab(col, "walk_x", conc, *wx(U_, 60.0), *wy(pw, U_), *FOOT)
+                P = lambda u, v, xs=xs, ys=ys: (u if xs > 0 else -road - u, r1 + v if ys > 0 else r0 - v)
+                C = corners[xs, ys] = Corner(pw, U_, (y1 - r1) if ys > 0 else (r0 - y0), bool(p.get("ramp")), P)
+                C.build(col, M, grass, walk, ramp_m, curb_m, asp, tact, flare)
+        near_v = (8.0, 92.0) if p.get("far") else (0.0, 44.0)      # stretch of sidewalk the camera uses, back from the kerb: same ground detail everywhere
+        add_tar_seals(col, M, -road + 0.45, -0.45, max(r0 - near_v[1], y0), r1 + 14, int(M.arng.integers(8, 28) * (near_v[1] + 14 + cs) / 38))
+        add_tar_seals(col, M, -14.0, 14.0, r0 + 0.45, r1 - 0.45, int(M.arng.integers(8, 28)))
         lawn = H["lawn"]
         edgeR_h, edgeL_h = U_ + lawn, -road - U_ - lawn
         hgap = [(r0 - U_ - 3.0, r1 + U_ + 3.0)]
         ident = lambda x, y: (x, y)
         add_houses(col, M, rng, ident, None, edgeR_h, +1, y0, y1, 0.0, (pw, swn), hgap)
         add_houses(col, M, rng, ident, None, edgeL_h, -1, y0, y1, -road, (pw, swn), hgap)
+        if M.has_photo():                          # near-field detail on the walker's side: grass blades, fallen leaves
+            leafy = float(M.arng.uniform(0.3, 1.0)) * (1.0 if p.get("bare") else 0.35)
+            blade_m = blade_material(grass)
+            for ys, um, v0_, vm, dens in ((-1, 13.0, *near_v, 1500), (+1, 13.0, 0.0, 13.0, 1000)):
+                corners[1, ys].blades(col, M.arng, blade_m, um, v0_, vm, dens, flare, REAL.get("drives", []))
+                add_litter(col, M, corners[1, ys], 16.0 * leafy, 80.0 * leafy, um, v0_, vm)
         rootc = bpy.data.objects.new("xroot", None); col.objects.link(rootc)
         rootc.location, rootc.rotation_euler = (0, yi, 0), (0, 0, -math.pi / 2)
         tfc = lambda x, y: (y, yi - x)             # cross-street frame -> world
@@ -933,6 +1380,33 @@ def build_world(col, M, rng, p):
             add_houses(col, M, rng, tfc, rootc, e, side, edgeR_h + 14.0, armR - 4.0, side * cs / 2, (pw, swn))
             add_houses(col, M, rng, tfc, rootc, e, side, -armL + 4.0, edgeL_h - 14.0, side * cs / 2, (pw, swn))
         tree_line = M.principled("endleaf", rgb(0x2f5a28), 0.9, noise=1.0, bump=1.0, scale=40)
+        if M.has_photo():      # mottled dark foliage / bare-branch backdrop instead of a flat green wall
+            tree_line = M.photo("grass", 1.2, "tl", aid="leafy_grass", hue=0.58 if not p.get("bare") else 0.5, sat=0.9, val=0.28 if not p.get("bare") else 0.4, bump=1.0)
+        if M.has_photo():
+            r = M.arng; tone = REAL["tone"]
+            slab(col, "ground", grass, -500, 500, -300, 700, -0.6, -0.42)
+            back, xb = cs / 2 + U_ + lawn, (edgeR_h, -edgeL_h - road)           # house bands start here (cross street, main street)
+            for sg in (1, -1):                                                  # front lawns along the walker's street
+                y = y0 + r.uniform(0, 8)
+                while y < y1:
+                    x = U_ + r.uniform(1.8, max(lawn - 1.5, 2.0))
+                    if abs(y - yi) > cs / 2 + 2.5 and not any(q[2] - 1 < y < q[3] + 1 and (q[0] > -road / 2) == (sg > 0) for q in REAL["drives"]) and not pw - 0.8 < abs(y - yi) - cs / 2 < U_ + 0.8:
+                        SC.add_tree(col, r, x if sg > 0 else -road - x, y, tone)
+                    y += r.uniform(9, 20)
+            for _ in range(230):                                                # back gardens, behind the houses
+                x, y = r.uniform(-armL - 25, armR + 25), r.uniform(y0, y1)
+                d = x if x > 0 else -x - road
+                if d > edgeR_h + 14 and abs(y - yi) > back + 13:
+                    SC.add_tree(col, r, x, y, tone)
+            for _ in range(70):                                                 # end of the main street and of both side streets
+                SC.add_tree(col, r, r.uniform(-60, 50), y1 + r.uniform(2, 45), tone, r.uniform(0.8, 1.2))
+                sg = 1 if r.random() < 0.5 else -1
+                SC.add_tree(col, r, (armR if sg > 0 else -armL) + sg * r.uniform(3, 40), yi + r.uniform(-45, 45), tone, r.uniform(0.8, 1.2))
+            for _ in range(90):                                                 # undergrowth that closes the view at eye level
+                k = int(r.integers(3)); z_ = r.uniform(2.5, 4.5)
+                x, y = ((r.uniform(-60, 50), y1 + r.uniform(1, 8)), (armR + r.uniform(2, 8), yi + r.uniform(-30, 30)), (-armL - r.uniform(2, 8), yi + r.uniform(-30, 30)))[k]
+                SC.put(col, SC.shrub_mesh(int(r.integers(4))), x, y, -0.3, r.uniform(0, 6), z_, name="shrub")
+            return
         for xe in (armR + 3, -armL - 3):
             mk("xendwall", box(6, cs + 2 * U_ + 24, 11, (xe, yi, 5.5)), tree_line, col)
         mk("endwall", box(60, 6, 11, (-5, y1 + 3, 5.5)), tree_line, col)
@@ -957,6 +1431,7 @@ def build_world(col, M, rng, p):
 def add_bare_tree(col, M, rng, x, y):
     """leafless winter tree: trunk + four generations of thinning branches (about 100 thin cylinders)."""
     bark = M.principled("bark_bare", rgb(rng.choice([0x3b342d, 0x4a4238, 0x2f2a26])), 0.95, noise=0.7, bump=1.0, scale=30)
+    bark = M.ph(bark, "bark", 0.6, tag="bark", bump=0.8)
     def branch(p0, d, L, r, depth):
         mk("br", cylinder(r, L, (0, 0, 0), 5), bark, col, loc=tuple(p0), rot=tuple(d.to_track_quat("Z", "Y").to_euler()))
         if depth == 0:
@@ -969,10 +1444,12 @@ def add_bare_tree(col, M, rng, x, y):
 
 
 def add_tree(col, M, rng, x, y):
+    if M.has_photo():
+        return SC.add_tree(col, M.arng, x, y, REAL["tone"])
     if REAL.get("bare"):
         return add_bare_tree(col, M, rng, x, y)
     h = rng.uniform(3.0, 3.6)
-    mk("trunk", cylinder(rng.uniform(0.09, 0.14), h, (x, y, 0.15), 12), M.principled("bark", rgb(0x4a3a2c), 0.9, noise=0.7, bump=1.0, scale=30), col)
+    mk("trunk", cylinder(rng.uniform(0.09, 0.14), h, (x, y, 0.15), 12), M.ph(M.principled("bark", rgb(0x4a3a2c), 0.9, noise=0.7, bump=1.0, scale=30), "bark", 0.6, tag="bark", bump=0.8), col)
     leaf = M.principled(f"leaf{rng.integers(4)}", rgb(rng.choice([0x2a5522, 0x335f25, 0x3d6a28, 0x2c4f1f])), 0.65, noise=1.0, bump=1.0, scale=40)
     tex = bpy.data.textures.new("tc", "CLOUDS"); tex.noise_scale = 0.35
     for _ in range(int(rng.integers(4, 8))):
@@ -985,12 +1462,16 @@ def add_tree(col, M, rng, x, y):
 
 
 def add_lamp(col, M, rng, x, y):
+    if M.has_photo():
+        return SC.add_lamp(col, M, x, y, -1, REAL.get("lamps"), REAL["lamp_tone"])
     m = M.principled("lamp", rgb(0x2c2f33), 0.5, 0.5)
     mk("lamp_pole", cylinder(0.07, 7.5, (x, y, 0.15), 14), m, col)
     mk("lamp_arm", cylinder(0.04, 2.0, (x, y, 7.4), 10, axis="x"), m, col)
 
 
 def add_car(col, M, rng, x, y, yaw=0.0):
+    if M.has_photo():
+        return SC.add_car(col, M.arng, x, y, yaw, REAL.get("lamps"))
     paint = M.principled(f"car{rng.integers(1e9)}", rgb(rng.choice([0xc8c8c8, 0x1a1a1a, 0x7a1717, 0x1c3d6e, 0x5b5e62, 0xd8d0b8])), 0.3, 0.3, coat=0.6)
     L, Wd = rng.uniform(4.3, 4.8), 1.8
     root = bpy.data.objects.new("car", None); col.objects.link(root)
@@ -1032,7 +1513,56 @@ def setup_render(scn, a):
         pass
 
 
-def setup_sky(scn, rng, overcast_p=0.3):
+# mode: (mean sky radiance, emitter scale, target mean grey level of the frame, share of lit windows, street lamps on)
+LIGHT = {"overcast": (1.1, 1.0, 128, 0.0, False), "sunny": (1.1, 1.2, 126, 0.0, False), "lowsun": (0.9, 1.0, 112, 0.0, False),
+         "dusk": (0.10, 0.22, 88, 0.35, True), "night": (0.0035, 0.10, 62, 0.4, True)}
+
+
+def auto_exposure(scn, a, target):
+    """like a phone: meter a small preview and shift the exposure until the mean grey level hits the target"""
+    r, cy = scn.render, scn.cycles; keep = (r.resolution_percentage, cy.samples, r.filepath)
+    r.resolution_percentage, cy.samples = 12, 12; r.filepath = os.path.join(a.out, "_meter.png")
+    for _ in range(4):
+        bpy.ops.render.render(write_still=True)
+        im = bpy.data.images.load(r.filepath); px = np.empty(im.size[0] * im.size[1] * 4, np.float32); im.pixels.foreach_get(px); bpy.data.images.remove(im)
+        g = float((px.reshape(-1, 4)[:, :3] @ np.array([0.299, 0.587, 0.114], np.float32)).mean()) * 255
+        scn.view_settings.exposure = float(np.clip(scn.view_settings.exposure + 1.5 * math.log2(target / max(g, 1.0)), -9, 9))
+        if abs(g - target) < 4:
+            break
+    os.remove(r.filepath); r.resolution_percentage, cy.samples, r.filepath = keep
+
+
+def setup_hdri_sky(scn, M, rng):
+    """flat overcast light from a real HDRI photo (Poly Haven, CC0); exposure is set per frame so brightness matches phone photos"""
+    A = REAL["assets"]; light = REAL.get("light", "overcast")
+    pool = A["manifest"].get("hdris_by_light", {}).get(light) or A["manifest"]["hdris"]
+    aid = pool[int(M.arng.integers(len(pool)))]
+    path = f"{A['dir']}/hdri/{aid}.hdr"
+    im = IMGCACHE.get(path)
+    if im is None:
+        im = bpy.data.images.load(path); im.use_fake_user = True; IMGCACHE[path] = im
+        px = np.empty(im.size[0] * im.size[1] * 4, np.float32); im.pixels.foreach_get(px)
+        px = px.reshape(im.size[1], im.size[0], 4)[im.size[1] // 2:, :, :3]          # upper (sky) half
+        HDRI_MEAN[path] = float((px @ np.array([0.2126, 0.7152, 0.0722], np.float32)).mean())
+    w = bpy.data.worlds.new("sky"); scn.world = w; w.use_nodes = True
+    nt = w.node_tree
+    tc, mp = nt.nodes.new("ShaderNodeTexCoord"), nt.nodes.new("ShaderNodeMapping")
+    mp.inputs["Rotation"].default_value = (0, 0, float(M.arng.uniform(0, 2 * math.pi)))
+    env = nt.nodes.new("ShaderNodeTexEnvironment"); env.image = im
+    bg = nt.nodes["Background"]; bg.inputs["Strength"].default_value = LIGHT[light][0] / HDRI_MEAN[path] * float(M.arng.uniform(0.85, 1.2))
+    hs = nt.nodes.new("ShaderNodeHueSaturation"); hs.inputs["Saturation"].default_value = float(M.arng.uniform(0.35, 0.7)) if light == "overcast" else 0.68   # most of these skies are bluer than a phone's white balance
+    nt.links.new(tc.outputs["Generated"], mp.inputs["Vector"]); nt.links.new(mp.outputs[0], env.inputs["Vector"])
+    nt.links.new(env.outputs["Color"], hs.inputs["Color"]); nt.links.new(hs.outputs["Color"], bg.inputs["Color"])
+    scn.view_settings.exposure = float(M.arng.uniform(*REAL["assets"]["exposure"]))
+    for look in ("AgX - Medium High Contrast", "Medium High Contrast"):
+        try:
+            scn.view_settings.look = look; break
+        except Exception:
+            pass
+    return dict(sun_elev=float("nan"), overcast=int(light == "overcast"), hdri=aid)
+
+
+def setup_sky(scn, rng, overcast_p=0.3, M=None):
     w = bpy.data.worlds.new("sky"); scn.world = w; w.use_nodes = True
     nt = w.node_tree
     sky = nt.nodes.new("ShaderNodeTexSky"); sky.sky_type = "MULTIPLE_SCATTERING"
@@ -1051,6 +1581,8 @@ def setup_sky(scn, rng, overcast_p=0.3):
         except Exception:
             pass
     nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
+    if M is not None and M.has_photo():   # all draws above are still consumed, so the layout / camera rng stream matches non-photo runs
+        return setup_hdri_sky(scn, M, rng)
     return dict(sun_elev=math.degrees(elev), overcast=int(overcast))
 
 
@@ -1149,6 +1681,9 @@ def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scn = bpy.context.scene
     setup_render(scn, a)
+    if a.photo_assets:
+        d = os.path.abspath(a.photo_assets)
+        REAL["assets"] = dict(dir=d, manifest=json.load(open(os.path.join(d, "manifest.json"))), exposure=(a.hdri_exposure_lo, a.hdri_exposure_hi))
     cam = make_camera(scn, a)
     fx = a.focal_mm / 36.0 * a.width
     json.dump(dict(width=a.width, height=a.height, fx=fx, fy=fx, cx=a.width / 2, cy=a.height / 2, camera_height_m=1.6,
@@ -1158,7 +1693,7 @@ def main():
     af = ac = None
     if a.approach_dataset:
         af = open(os.path.join(a.out, "approach.csv"), "w", newline=""); ac = csv.writer(af)
-        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast".split())
+        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast lighting wet control street_width_m far_kerb_dist_m".split())
     for split, n_clips in (("train", a.train_clips), ("val", a.val_clips)):
         seq = f"synth_walk_{split}"
         imgdir = os.path.join(a.out, "data_2d_raw", seq, "image_00", "data_rect"); os.makedirs(imgdir, exist_ok=True)
@@ -1170,12 +1705,12 @@ def main():
             for o in list(bpy.data.objects):
                 if o != cam:
                     bpy.data.objects.remove(o)
-            for blk in (bpy.data.meshes, bpy.data.curves, bpy.data.materials, bpy.data.images):
+            for blk in (bpy.data.meshes, bpy.data.lights, bpy.data.worlds, bpy.data.curves, bpy.data.materials, bpy.data.images):
                 for b in list(blk):
                     if b.users == 0:
                         blk.remove(b)
             col = scn.collection
-            M = Mats(rng)
+            M = Mats(rng, np.random.default_rng([a.seed, 11, 0 if split == "train" else 1, clip]))
             far = a.far_none_frac > 0 and rng.random() < a.far_none_frac    # residential street, first junction 35-80 m ahead
             kind = "intersection" if rng.random() < a.intersection_clip_frac else "stop"
             inter = kind == "intersection" or rng.random() < a.intersection_frac   # signalled clips are always at a crossing
@@ -1184,28 +1719,41 @@ def main():
             hood = kind == "stop" and inter and (far or rng.random() < a.neighborhood_frac)  # US residential 4-way stop
             REAL["worn"] = a.worn_asphalt
             REAL["bare"] = a.bare_prob > 0 and rng.random() < a.bare_prob
-            road = rng.uniform(6.0, 7.5) if hood else rng.uniform(6.5, 9.0)
-            p = dict(sw_w=rng.uniform(2.6, 4.2), road_w=road, sw2_w=rng.uniform(2.5, 4.0),
+            REAL["tactile_prob"], REAL["drives"] = a.tactile_prob, []
+            if REAL.get("assets"):
+                names, w_ = zip(*[(k.split(":")[0].strip(), float(k.split(":")[1])) for k in a.lighting.split(",")])
+                REAL["light"] = str(M.arng.choice(names, p=np.array(w_) / sum(w_))); L_ = LIGHT[REAL["light"]]
+                REAL["emit"], REAL["windows"], REAL["lamps"] = L_[1], L_[3], L_[4]
+                REAL["lamp_tone"] = (1.0, 0.78, 0.5) if M.arng.random() < 0.5 else (1.0, 0.95, 0.86)
+                REAL["wet"] = REAL["light"] in ("overcast", "dusk", "night") and M.arng.random() < a.wet_prob
+                REAL["tone"] = None if REAL["bare"] else str(M.arng.choice(["green", "spring", "autumn"], p=[0.6, 0.2, 0.2]))
+            sig = bool(hood and M.arng.random() < a.signal_prob)
+            REAL["shops"] = 0.35 if sig else 0.0
+            REAL["patches"] = 1.0 if (REAL.get("assets") and M.arng.random() < a.patch_prob) else 0.0
+            road = rng.uniform(9.0, 13.5) if sig else rng.uniform(6.0, 10.0) if hood else rng.uniform(6.5, 9.0)
+            p = dict(far=far, sw_w=rng.uniform(2.6, 4.2), road_w=road, sw2_w=rng.uniform(2.5, 4.0),
                      verge=0.0 if inter else rng.choice([0.0, 0.0, rng.uniform(0.8, 2.5)]),
                      sign_y=a.max_dist + rng.uniform(2, 8) + (70.0 if far else 0.0), cw_off=rng.uniform(0.6, 2.0),
-                     bare=REAL["bare"], ladder=a.ladder_prob > 0 and rng.random() < a.ladder_prob,
+                     signal=sig, bare=REAL["bare"], ladder=a.ladder_prob > 0 and rng.random() < a.ladder_prob,
                      ramp=hood and a.ramp_prob > 0 and rng.random() < a.ramp_prob)
             state = "hand" if rng.random() < a.dont_walk_frac else "walk"
             cross_light = ""
             tx = 0.55                                                              # x of street trees / lamps
             if inter:
                 cw_w = 2.4 if hood else 3.0                                        # crosswalk width
-                cs = rng.uniform(6.0, 7.5) if hood else rng.uniform(6.5, 10.0)     # cross street width
+                cs = rng.uniform(*a.signal_street_width) if sig else rng.uniform(*a.street_width) if hood else rng.uniform(6.5, 10.0)     # cross street width
                 if hood:
-                    pw_, swn_ = rng.uniform(1.6, 2.4), rng.uniform(1.4, 1.8)       # grass parkway, sidewalk
+                    pw_, swn_ = rng.uniform(2.0, 3.4), rng.uniform(1.4, 1.8)       # grass parkway, sidewalk
                     foot = pw_ + swn_
                     p.update(sw_w=foot, sw2_w=foot, cam_x=pw_ + swn_ / 2 + rng.uniform(-0.3, 0.3),
-                             hood=dict(pw=pw_, swn=swn_, lawn=rng.uniform(5.5, 8.5)))
+                             hood=dict(pw=pw_, swn=swn_, lawn=rng.uniform(7.0, 12.0)))
                     csw, xcR, xcL, tx = foot, pw_ + swn_ / 2, -road - (pw_ + swn_ / 2), pw_ / 2
                 else:
                     csw = rng.uniform(2.5, 3.5)
                     xcR, xcL = p["sw_w"] / 2, -road - p["sw2_w"] / 2
                 slR, slL, yo = xcR + cw_w / 2 + 1.5, xcL - cw_w / 2 - 1.5, cw_w + 1.7   # stop lines; kerb-to-stop-line distance
+                if hood:
+                    yo = foot + 0.5
                 if kind == "stop":    # sign stands 0-1.5 m short of the stop line
                     yi = p["sign_y"] + cs / 2 + yo + rng.uniform(0, 1.5)
                 else:                 # intersection clip: p["sign_y"] is the outer edge of the near crosswalk (distance reference)
@@ -1224,12 +1772,20 @@ def main():
                 yaw = math.radians(rng.uniform(-8, 8))
                 off = (lambda: rng.uniform(0.6, 1.4)) if hood else (lambda: rng.uniform(0.4, 0.8))
                 blade = lambda: rng.choice(STREETS) if hood else None
-                root, bbox_obj, parts, h, size = build_stop(col, M, rng, off() if hood else rng.uniform(0.35, 0.8), p["sign_y"], yaw, plaque=True, blade=blade())
+                bs = build_stop if (M.arng.random() < a.sign_prob and not sig) else (lambda *a_, **k_: (None,) * 5)   # args still evaluated -> same rng stream
+                root, bbox_obj, parts, h, size = bs(col, M, rng, off() if hood else rng.uniform(0.35, 0.8), p["sign_y"], yaw, plaque=True, blade=blade())
                 sl = lambda: rng.uniform(0, 1.5)
                 for sxp, syp, yw in ((-road - off(), yi + cs / 2 + yo + sl(), math.pi),             # south-bound
                                      (slL - sl(), yi - cs / 2 - off(), -math.pi / 2),               # east-bound
                                      (slR + sl(), yi + cs / 2 + off(), math.pi / 2)):               # west-bound
-                    build_stop(col, M, rng, sxp, syp, yw + math.radians(rng.uniform(-8, 8)), plaque=True, blade=blade())
+                    bs(col, M, rng, sxp, syp, yw + math.radians(rng.uniform(-8, 8)), plaque=True, blade=blade())
+                if sig:
+                    par_light, cross_light = ("green", "red") if state == "walk" else [("yellow", "red"), ("red", "green")][int(rng.integers(2))]
+                    SC.add_signals(col, M, rng, sys.modules[__name__], REAL["corners"], road, cs, state, par_light, cross_light,
+                                   [str(rng.choice(STREETS)), str(rng.choice(STREETS))], REAL.get("lamps"), REAL.get("lamp_tone"))
+                    qy = yi + cs / 2 + foot + 4.5                              # oncoming queue on the far side, cross-street queues below
+                    for k in range(int(rng.integers(1, 6)) if par_light != "green" else 0):
+                        add_car(col, M, rng, -road * (0.75 if road < 11 else rng.choice([0.64, 0.87])), qy + 6.6 * k + rng.uniform(0, 1), math.pi)
                 if hood:
                     add_hydrant(col, M, rng, tx if rng.random() < 0.5 else -road - tx, yi + (cs / 2 + 1.2 if rng.random() < 0.5 else -cs / 2 - 1.2))
             else:
@@ -1248,29 +1804,29 @@ def main():
                 build_signal_pole(col, M, rng, -road - rng.uniform(0.4, 0.8), yi - cs / 2 - rng.uniform(0.6, 1.3), rng.uniform(5.0, 6.0),
                                   [(0.0, rng.uniform(4.2, 5.2), par_light)] + ([(0.0, rng.uniform(3.0, 3.8), par_light)] if rng.random() < 0.5 else []))
             # distractors: trees, lamps, parked cars (never on the camera's path or in front of the sign)
-            zone = (cs / 2 + csw + 3.0) if inter else 0.0
+            zone = (cs / 2 + csw + (1.5 if hood else 3.0)) if inter else 0.0
             free = lambda yy: (not inter) or abs(yy - yi) > zone
             y = rng.uniform(-10, 4)
             while y < p["sign_y"] + 60:
-                if abs(y - p["sign_y"]) > 4.0 and free(y) and rng.random() < 0.6:
+                if abs(y - p["sign_y"]) > 4.0 and free(y) and rng.random() < (0.8 if hood else 0.6):
                     add_tree(col, M, rng, tx, y)
                 y += rng.uniform(7, 13)
             for yl in np.arange(rng.uniform(-8, 4), p["sign_y"] + 60, rng.uniform(22, 32)):
                 if abs(yl - p["sign_y"]) > 2.5 and free(yl):
                     add_lamp(col, M, rng, tx if hood else 0.35, yl)
             pk = 1.2 if hood else 1.4
-            for xx, n in ((-pk, int(rng.integers(0, 4))), (-road + pk, int(rng.integers(0, 3)))):
+            for xx, n in ((-pk, int(rng.integers(0, 4))), (-road + pk, 0 if sig else int(rng.integers(0, 3)))):
                 for _ in range(n):
                     yc = rng.uniform(-5, p["sign_y"] + 40)
                     if not inter or abs(yc - yi) > cs / 2 + 9:
-                        add_car(col, M, rng, xx, yc)
+                        add_car(col, M, rng, xx, yc, math.pi if xx < -road / 2 else 0.0)
             if inter:                 # cross traffic waiting at its stop lines
                 for k in rng.choice(3, size=int(rng.integers(0, 3)), replace=False):
                     add_car(col, M, rng, slR + 1.5 + 6.5 * k + rng.uniform(0, 1.5), yi + cs / 4, math.pi / 2)
                 for k in rng.choice(3, size=int(rng.integers(0, 3)), replace=False):
                     add_car(col, M, rng, slL - 1.5 - 6.5 * k - rng.uniform(0, 1.5), yi - cs / 4, math.pi / 2)
-            sky = setup_sky(scn, rng, a.overcast_prob)
-            if hood:                  # no tall buildings to shade the street: the open sky over-exposes, so pull it down
+            sky = setup_sky(scn, rng, a.overcast_prob, M)
+            if hood and "hdri" not in sky:   # no tall buildings to shade the street: the open sky over-exposes, so pull it down
                 scn.view_settings.exposure += a.hood_exposure
             # ---- walk: camera path, one stratified forward distance per frame, far -> near
             jx = jy = None
@@ -1278,7 +1834,8 @@ def main():
                 jy = (yi - cs / 2 - cw_w - 0.2, yi + cs / 2 + cw_w + 0.2)
                 jx = (-road - p["sw2_w"], p["sw_w"])
             cx0 = p.get("cam_x") or rng.uniform(1.0, max(1.2, p["sw_w"] - 0.8))
-            cam_h0 = rng.uniform(1.45, 1.75)
+            cam_h0 = rng.uniform(*a.cam_height); tilt0 = float(np.clip(rng.normal(0, a.pitch_clip_sigma), -4, 4))
+            print(f"SCENE clip {clip} street_width {cs if inter else 0:.2f} cam_height {cam_h0:.2f} tilt {tilt0:.1f} control {'signal' if sig else 'stop' if root else 'none'} light {REAL.get('light')}", flush=True)
             edges = np.linspace(a.max_dist, a.min_dist, a.frames + 1)
             fwd = rng.uniform(edges[1:], edges[:-1])
             heading = math.radians(rng.normal(0, 4))
@@ -1286,7 +1843,7 @@ def main():
                 if not inter:
                     continue
                 fwd = np.array([float(v) for v in a.approach_dists.split(",")])
-            ref_y = jy[0] if a.approach_dists else p["sign_y"]
+            ref_y = yi - cs / 2 if a.approach_dists else p["sign_y"]      # demo distances use the same reference as the dataset labels: the kerb line
             if a.approach_dataset:
                 if inter:             # distance ahead to the corner (cross street kerb line), dense near it; <0 = already past the kerb
                     nf = a.near_ft * 0.3048                    # dense around the threshold: 35% inside it, 15% just past the kerb
@@ -1303,10 +1860,17 @@ def main():
                 phase = cy_ / 0.75 * 2 * math.pi
                 pos = Vector((cx0 + 0.04 * math.sin(phase / 2) + rng.normal(0, 0.02), cy_, cam_h0 + 0.025 * abs(math.sin(phase)) + rng.normal(0, 0.01)))
                 cam.location = pos
-                pitch_deg = rng.normal(a.pitch_mean, a.pitch_sigma)
+                pitch_deg = rng.normal(a.pitch_mean + tilt0, a.pitch_sigma)
                 cam.rotation_euler = (math.pi / 2 + math.radians(pitch_deg), math.radians(rng.normal(0, 0.8)),
                                       heading + math.radians(2.0 * math.sin(phase / 2)) + math.radians(rng.normal(0, 1.0)))
+                if a.cam_override:
+                    ox, od, oz, op, oy = [float(v) for v in a.cam_override.split(",")]
+                    cam.location = Vector((ox, ref_y - od, oz)); cam.rotation_euler = (math.pi / 2 + math.radians(op), 0, math.radians(oy)); pos = cam.location
                 bpy.context.view_layer.update()
+                if REAL.get("assets") and "hdri" in sky:
+                    if i == 0:
+                        auto_exposure(scn, a, LIGHT[REAL["light"]][2] * M.arng.uniform(0.92, 1.08)); expo = scn.view_settings.exposure
+                    scn.view_settings.exposure = expo + float(M.arng.normal(0, 0.08))
                 if a.approach_dataset:
                     state_ = "none" if (not inter or far) else ("past" if dy < 0 else ("within_5ft" if dy <= a.near_ft * 0.3048 else "approaching"))
                     name = f"{frame:010d}.png"
@@ -1316,7 +1880,8 @@ def main():
                         phone_look(scn.render.filepath, np.random.default_rng([a.seed, 7, frame]), a.glare_prob, not a.no_jpeg)
                     ac.writerow([split, seq, clip, frame, f"data_2d_raw/{seq}/image_00/data_rect/{name}", scene_name, state_,
                                  f"{dy:.3f}" if (inter and not far) else "", f"{pos.z:.3f}", f"{pitch_deg:.2f}", f"{math.degrees(cam.rotation_euler[2]):.2f}",
-                                 f"{sky['sun_elev']:.1f}", sky["overcast"]])
+                                 f"{sky['sun_elev']:.1f}", sky["overcast"], REAL.get("light", ""), int(bool(REAL.get("wet"))), "signal" if sig else "stop" if root else "none",
+                                 *((f"{cs:.3f}", f"{dy + cs:.3f}") if (inter and not far) else ("", ""))])
                     frame += 1; kept += 1
                     continue
                 if a.approach_dists:
