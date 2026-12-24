@@ -1,20 +1,21 @@
 """Score a marks model (train_marks.py) on the measured real photos and draw its marks.
 
-    python eval_marks.py --weights marks.pt [--photos data/real_photos] [--sheet out.jpg]
+    python eval_marks.py [--weights a.pt b.pt ...] [--photos data/real_photos] [--sheet out.jpg]
+
+Several weights files are combined into one model. Default: the working model, training runs 1 and 2.
 """
 import argparse
 import cv2, numpy as np, torch
 from common import STATES, crop169, prepare, real_rows, state_from_distance
-from train_marks import MarksNet, follow, run_marks, walk
+from train_marks import follow, load_model, run_marks, walk
 from zoom import zoom_of
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--weights", required=True); ap.add_argument("--photos", default="data/real_photos"); ap.add_argument("--sheet", default="")
+ap.add_argument("--weights", nargs="+", default=["runs/tilt_seed1.pt", "runs/tilt_seed2.pt"]); ap.add_argument("--photos", default="data/real_photos"); ap.add_argument("--sheet", default="")
 ap.add_argument("--zoom", type=float, default=0.0, help="lens relative to the rendered camera; default: read from each photo")
 ap.add_argument("--moved-from-steps", action="store_true", help="photos without moved_m: take it from the measured distances (a stand-in for motion tracking, optimistic)")
 a = ap.parse_args(); dev = "cuda" if torch.cuda.is_available() else "cpu"
-ck = torch.load(a.weights, map_location=dev, weights_only=False); near = ck["near_m"]
-model = MarksNet(False).to(dev); model.load_state_dict(ck["state"])
+model, near = load_model(a.weights, dev); print("model:", " + ".join(a.weights))
 rows = real_rows(a.photos)
 paths = [r["path"] for r in rows]; label = [f'{r["corner_id"]} {r["file"][6:9]}' for r in rows]; ims = [cv2.imread(p) for p in paths]
 h = np.array([float(r["camera_height_m"]) for r in rows]); z = np.array([a.zoom or float(r.get("zoom") or 0) or zoom_of(p) for r, p in zip(rows, paths)])

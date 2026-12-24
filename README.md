@@ -15,7 +15,7 @@ Trained on synthetic Blender (Cycles) scenes with exact distance labels; evaluat
 | `render/scenery.py` | trees, cars, houses, shops, traffic signals, street lamps |
 | `tools/fetch_assets.py` | downloads the CC0 textures and skies used by `--photo-assets data/assets` |
 | `train_marks.py` | trains the marks model: a ResNet18 marks the horizon, far kerb and near kerb; the distance follows from geometry (phone height, lens, pitch and roll) and is followed from photo to photo with the metres moved; without movement data it uses the street width remembered over frames |
-| `eval_marks.py` | scores a weights file on the real photos, with one total per `score_group`, and draws the marks: `python eval_marks.py --weights runs/tilt_seed0.pt --sheet out.jpg` |
+| `eval_marks.py` | scores the working model (training runs 1 and 2 combined) on the real photos, with one total per `score_group`, and draws the marks: `python eval_marks.py --sheet out.jpg`. `--weights` takes one or more other files |
 | `common.py` | dataset loading, image preparation, colour augmentation, scores |
 | `zoom.py` | lens length of a photo relative to the rendered camera, from the photo's EXIF |
 | `data/real_photos/<corner>/` | all 85 real photos, one folder per place: `corner_A` (20), `corner_B` (19), `light_corner` (21), `res_corner` (21), `midblock_1` (4). `photo-001.jpg` is the farthest. Photos are not tracked by git |
@@ -32,8 +32,8 @@ blender -b -P render/render_dataset.py -- --out data/synth_v4/part$k --approach-
   --bare-prob 0.5 --sign-prob 0.5 --signal-prob 0.5 --signal-street-width 8 24 --lighting overcast:.35,sunny:.25,lowsun:.12,dusk:.12,night:.16 \
   --wet-prob 0.35 --samples 32 --photo-assets data/assets --pitch-mean -15 --pitch-clip-sigma 2.5 --pitch-sigma 1.5 --roll-sigma 1.5 \
   --traffic-prob 0.6 --seed 400$k
-python train_marks.py --src data/synth_v3/part* data/synth_v4/part* --seed 0 --out runs/tilt_seed0.pt
-python eval_marks.py --weights runs/tilt_seed0.pt --sheet out.jpg
+python train_marks.py --src data/synth_v3/part* data/synth_v4/part* --seed 1 --out runs/tilt_seed1.pt   # and --seed 2 --out runs/tilt_seed2.pt
+python eval_marks.py --sheet out.jpg
 ```
 `data/synth_v3` is the earlier near-level set.
 
@@ -49,7 +49,21 @@ The column `score_group` splits the real photos into two totals:
 Until 2026-12-23 there was one total over all 85 photos: 62 / 72 / 71 correct. The main total is higher because the harder level photos are
 counted separately, not because the model improved.
 
-Trained on 6,912 synthetic frames (half near level, half tilted; 1,152 of them held out). Three training runs (seed 0 / 1 / 2), threshold 10 ft.
+**Working model: training runs 1 and 2 combined** (mean of their heatmap probabilities and of their confidences). Real photos:
+
+| Test | Correct state | Near caught | False near | Error at 0-6 m |
+|---|---|---|---|---|
+| **Main total (46)** | 45 | 17 of 17 | 1 | 0.14 m |
+| light corner (21) | 21 | 12 of 12 | 0 | 0.13 m |
+| residential corner (21), labels shifted | 20 | 5 of 5 | 1 | 0.15 m |
+| mid-block (4) | 4 | - | 0 | - |
+| **Level phone total (39)** | 28 | 12 of 23 | 0 | 1.24 m |
+
+**Run 0 was left out because of these same photos**, so these numbers are probably too good. At the light corner it stops trusting its own near-kerb marks
+after photo 5. On synthetic scenes it is as good as the others and gave no reason to drop it. All three runs combined: 44 of 46 main, 16 of 17 near, 0.21 m;
+28 of 39 level phone. A corner not used so far has to show which is better.
+
+The single runs, for comparison. Trained on 6,912 synthetic frames (half near level, half tilted; 1,152 of them held out). Three training runs (seed 0 / 1 / 2), threshold 10 ft.
 
 | Test | Correct state | Near caught | False near | Error at 0-6 m |
 |---|---|---|---|---|

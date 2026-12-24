@@ -16,3 +16,4 @@ data/real_photos/**/*.heic
 data/real_photos/**/*.HEIC
 data/real_photos/**/*.png
 data/real_photos/**/*.PNG
+reports/

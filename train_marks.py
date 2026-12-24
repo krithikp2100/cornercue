@@ -73,6 +73,29 @@ class MarksNet(nn.Module):
         return self.out(p), self.glob(fs[3].mean((2, 3)))
 
 
+class Combined(nn.Module):
+    """several training runs used as one model: mean of their heatmap probabilities and of their confidences"""
+    def __init__(self, models):
+        super().__init__(); self.models = nn.ModuleList(models)
+
+    def forward(self, x):
+        out = [m(x) for m in self.models]
+        if len(out) == 1:
+            return out[0]
+        hm = torch.stack([h.float().flatten(2).softmax(2) for h, _ in out]).mean(0).clamp_min(1e-12).log().view_as(out[0][0])
+        g = torch.stack([v.float() for _, v in out]); p = g[..., :2].sigmoid().mean(0).clamp(1e-6, 1 - 1e-6)
+        return hm, torch.cat([torch.logit(p), g[..., 2:].mean(0)], 1)
+
+
+def load_model(paths, dev):
+    """one or more weights files -> (model, near threshold in metres)"""
+    cks = [torch.load(p, map_location=dev, weights_only=False) for p in paths]; nets = [MarksNet(False) for _ in cks]
+    for n, c in zip(nets, cks):
+        n.load_state_dict(c["state"])
+    assert len({c["near_m"] for c in cks}) == 1, "the weights were trained with different near thresholds"
+    return Combined(nets).to(dev), cks[0]["near_m"]
+
+
 def grid(dev):
     return torch.arange(W // S, device=dev) * S + (S - 1) / 2, torch.arange(H // S, device=dev) * S + (S - 1) / 2
 
