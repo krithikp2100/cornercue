@@ -37,9 +37,9 @@ Goal: measure how well `approach_head.pt` tells "approaching" from "within 5 ft"
 - A corner has 14–16 marks x 2 photos = about 30 photos. 4 corners + the mid-block spot = about 125 photos.
 
 ## Record sheet (CSV, one row per photo)
-`file, dist_m, camera_height_m, light (sun/overcast/low), notes`
+`file, dist_m, camera_height_m, light` (sun/overcast/low). For `dist_m` write `none` if there is no corner ahead, `unmeasured` if there is one but you did not measure it.
 
-Example: `photo-012.jpg, 1.5, 1.6, sun, no cars`
+Example: `photo-012.jpg, 1.5, 1.6, sun`
 
 Save it as `data/real_photos/<corner>/distance_ground_truth.csv`, one folder per corner, with the photos next to it (`photo-001.jpg` = farthest). Do not commit the photos (large, personal).
 

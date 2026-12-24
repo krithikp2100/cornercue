@@ -19,9 +19,9 @@ model, near = load_model(a.weights, dev); print("model:", " + ".join(a.weights))
 rows = real_rows(a.photos)
 paths = [r["path"] for r in rows]; label = [f'{r["corner_id"]} {r["file"][6:9]}' for r in rows]; ims = [cv2.imread(p) for p in paths]
 h = np.array([float(r["camera_height_m"]) for r in rows]); z = np.array([a.zoom or float(r.get("zoom") or 0) or zoom_of(p) for r, p in zip(rows, paths)])
-mid = np.array([r["corner_id"].startswith("mid") for r in rows]); d = np.array([float(r["dist_m"]) for r in rows])
-true = np.array([STATES.index(r["state"]) if r["state"] else 0 if m else 2 if x <= near else 1 for r, m, x in zip(rows, mid, d)])
-num = lambda k: np.array([float(r[k]) if r.get(k) else np.nan for r in rows])                       # optional columns pitch_deg (negative = down), roll_deg (0 = level, positive = right side down), moved_m
+d = np.array([float(r["dist_m"]) for r in rows]); mid = np.isnan(d)                               # mid = no measured distance
+true = np.array([STATES.index(r["state"]) if r["state"] else 3 if x < 0 else 2 if x <= near else 1 for r, x in zip(rows, d)])
+num = lambda k: np.array([float(r[k]) if r.get(k) not in (None, "") else np.nan for r in rows])         # from measurements.csv: pitch_deg (negative = down), roll_deg (0 = level, positive = right side down), moved_m
 o = run_marks(model, prepare(ims), h, z, dev, pitch=num("pitch_deg"), roll=np.nan_to_num(num("roll_deg"))); clip = [r["corner_id"] for r in rows]; none = 1 - o["corner"][:, None]
 one, trk = walk(o, clip, False), walk(o, clip)
 first = np.array([i == 0 or clip[i] != clip[i - 1] for i in range(len(rows))]); moved = num("moved_m")
@@ -33,8 +33,8 @@ used = "motion tracking" if tracked.all() else "tracked" if tracked.any() else "
 st = state_from_distance(none, trk[0], near)
 print(f"phone height {h.min():.2f} m, zoom x{z.min():.3f}\nphoto             true                  | corner ahead  near kerb seen | far kerb  near kerb | street width  | corner: one photo  {used} -> state")
 for i, r in enumerate(rows):
-    print(f'{label[i]:16s}  {d[i]:5.2f} m {STATES[true[i]]:11s}  |    {o["corner"][i]:.2f}          {o["near_seen"][i]:.2f}      | {o["far"][i]:5.1f} m   {o["near"][i]:5.1f} m  | {trk[1][i]:5.1f} m {"measured" if trk[2][i] else "guessed "} | {one[0][i]:6.1f} m  {trk[0][i]:10.1f} m -> {STATES[st[i]]}{"" if st[i] == true[i] else "  WRONG"}')
-C = np.array(clip); G = np.array([r.get("score_group") or "main" for r in rows])             # optional column score_group: each group gets its own total, "main" first
+    print(f'{label[i]:16s}  {"    -  " if mid[i] else format(d[i], "5.2f") + " m"} {STATES[true[i]]:11s}  |    {o["corner"][i]:.2f}          {o["near_seen"][i]:.2f}      | {o["far"][i]:5.1f} m   {o["near"][i]:5.1f} m  | {trk[1][i]:5.1f} m {"measured" if trk[2][i] else "guessed "} | {one[0][i]:6.1f} m  {trk[0][i]:10.1f} m -> {STATES[st[i]]}{"" if st[i] == true[i] else "  WRONG"}')
+C = np.array(clip); G = np.array([r.get("score_group") or "main" for r in rows])             # see real_rows: each group gets its own total, "main" first
 for c, k in [*((c, C == c) for c in dict.fromkeys(clip)), *((f"TOTAL {g}", G == g) for g in sorted(set(G), key=lambda g: (g != "main", g)))]:
     for name, t in (("one photo", one[0]), ("motion tracking" if tracked[k].all() else "tracked" if tracked[k].any() else "remembered width", trk[0])):
         s = state_from_distance(none, t, near); hit = lambda q: int(((s == 2) & q & k).sum()); e = np.abs(t - d); m = k & ~mid; n6 = m & (d <= 6)

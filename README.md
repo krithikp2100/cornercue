@@ -15,12 +15,12 @@ Trained on synthetic Blender (Cycles) scenes with exact distance labels; evaluat
 | `render/scenery.py` | trees, cars, houses, shops, traffic signals, street lamps |
 | `tools/fetch_assets.py` | downloads the CC0 textures and skies used by `--photo-assets data/assets` |
 | `train_marks.py` | trains the marks model: a ResNet18 marks the horizon, far kerb and near kerb; the distance follows from geometry (phone height, lens, pitch and roll) and is followed from photo to photo with the metres moved; without movement data it uses the street width remembered over frames |
-| `eval_marks.py` | scores the working model (training runs 1 and 2 combined) on the real photos, with one total per `score_group`, and draws the marks: `python eval_marks.py --sheet out.jpg`. `--weights` takes one or more other files |
+| `eval_marks.py` | scores the working model (training runs 1 and 2 combined) on the real photos, with one total per score group, and draws the marks: `python eval_marks.py --sheet out.jpg`. `--weights` takes one or more other files |
 | `common.py` | dataset loading, image preparation, colour augmentation, scores |
 | `zoom.py` | lens length of a photo relative to the rendered camera, from the photo's EXIF |
-| `data/real_photos/<corner>/` | all 85 real photos, one folder per place: `corner_A` (20), `corner_B` (19), `light_corner` (21), `res_corner` (21), `midblock_1` (4). `photo-001.jpg` is the farthest. Photos are not tracked by git |
-| `.../distance_ground_truth.csv` | one row per photo: `dist_m` (metres to the corner; in `midblock_1`, metres from the first photo taken), phone height, lens, pitch, roll, `moved_m`, `score_group`, and `original_file` (iPhone name) where the photo was renamed |
-| `.../measurements.csv` | tilted walks only: the phone's own readings, unchanged |
+| `data/real_photos/<corner>/` | all 97 real photos, one folder per place: `corner_A` (20), `corner_B` (19), `corner_C` to `corner_F` (3 each), `light_corner` (21), `res_corner` (21), `midblock_1` (4). `photo-001.jpg` is the farthest, except in `corner_C` to `corner_F`, where it is the closest (0 m). Photos are not tracked by git |
+| `.../distance_ground_truth.csv` | measured by hand, one row per photo: `file`, `dist_m` (metres to the corner, or `none` = no corner ahead, or `unmeasured` = corner ahead but not measured), `camera_height_m`, `light` |
+| `.../measurements.csv` | tilted walks only: the phone's own readings (unchanged, except the two distance columns in `corner_C` to `corner_F`). `common.real_rows` takes pitch, roll and metres moved from here, matched by file name |
 | `docs/` | capture protocols, printable checklist, legacy iPhone 15 camera notes. Out of date: they still say level phone and 5 ft |
 | `PAPER_DRAFT.md` | working paper draft. Out of date: describes the removed first model and 5 ft |
 
@@ -37,12 +37,26 @@ python eval_marks.py --sheet out.jpg
 ```
 `data/synth_v3` is the earlier near-level set.
 
-## Status (2026-12-23)
+## Status (2026-12-24)
+**New corners C to F: 7 of 12 correct, 6 of 10 near caught, 1.45 m error** (working model; runs 0 / 1 / 2 alone: 4 / 6 / 6 of 12). First photos of corners not used
+before, model unchanged. Main total with them: 52 of 58, near 23 of 27, 0.50 m at 0-6 m. The tables below are from before these photos (46 main photos).
+
+| Corner (3 photos, start 2-3 m away) | Correct state | Error |
+|---|---|---|
+| C, wide signalled street | 1 | 2.38 m |
+| D, residential | 3 | 0.14 m |
+| E, wide signalled street | 0 | 3.04 m |
+| F, residential | 3 | 0.22 m |
+
+All five errors say "past" at or before the corner. At C, D and E the near kerb is never clearly seen, so the distance is far kerb minus guessed street width,
+which is poor on wide streets. Photos were taken walking backwards from 0 m; distances come from the phone's own movement, not a tape, so they are not independent
+of the movement the model is given. Phone height 1.63 m.
+
 Capture plan: landscape photos tilted about 15 degrees down, each with the phone's pitch, roll and the distance moved since the previous photo
-(optional columns `pitch_deg`, negative = down, `roll_deg` and `moved_m` in `distance_ground_truth.csv`). The first two such walks (21 photos each,
+(`measurements.csv`; `distance_m` must run towards the corner; for `corner_C` to `corner_F`, walked backwards from 0 m, it was turned around by hand). The first two such walks (21 photos each,
 phone height 1.53 m) are `light_corner` and `res_corner`; the older 43 photos are near level and have no sensor data.
 
-The column `score_group` splits the real photos into two totals:
+Real photos are split into two totals: measured walks without a `measurements.csv` count as level phone, everything else as main.
 - **main** (46): the two tilted walks, plus the 4 mid-block photos. Those 4 are level too, but they include the only real photos with no corner ahead.
 - **level phone** (39): corners A and B. Level phone, no sensors, so not the planned way of taking photos. Kept as a separate check.
 
@@ -89,6 +103,10 @@ flattering: once the kerb is out of the frame, the estimate just repeats the lab
 
 The gain comes from the sensors, not from the added tilted training scenes: weights trained on level scenes only do about as well with the same
 sensor data. Not usable as an alert yet: two walks are too few, and one of three runs lost the kerb early at the light corner.
+
+Capture details: corner B is a signalled junction with a wet road. In both tilted walks the last photo (past the corner) got its distance from the metres
+moved, not from a measurement. The capture app stores no lens data, so its photos are taken as the iPhone 15 main camera (`APP_ZOOM` in `common.py`).
+iPhone names: corner A 001-020 = IMG_1459 down to IMG_1440, corner B 001-019 = IMG_1464 up to IMG_1482, mid-block 001-004 = IMG_1463 down to IMG_1460.
 
 Corner A was used to diagnose colour and zoom problems, so it is not an independent test. Corner B step counts between the first and last photo
 were inferred from the corner A pattern. Corner A looks like the same intersection as the residential corner, and corner B the same as the light

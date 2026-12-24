@@ -53,9 +53,9 @@ That is 21 distances, about 42 photos per corner. The photo order is the walk or
 - About 170 photos in total (more photos than protocol A, because there are more distances, but no chalk marks to lay out).
 
 ## 5. Record sheet
-CSV, one row per photo: `file, steps, dist_m, camera_height_m, light, notes`, where `dist_m = steps * 0.25`.
+CSV, one row per photo: `file, dist_m, camera_height_m, light`, where `dist_m = steps * 0.25`.
 
-Example: `photo-014.jpg, 6, 1.50, 1.6, sun, no cars`
+Example: `photo-014.jpg, 1.50, 1.6, sun` (6 steps)
 
 Save as `data/real_photos/<corner>/distance_ground_truth.csv`, one folder per corner, with the photos beside it (`photo-001.jpg` = farthest). Do not commit the photos.
 

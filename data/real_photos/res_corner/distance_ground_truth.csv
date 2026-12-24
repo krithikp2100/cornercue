@@ -1,22 +1,22 @@
-file,dist_m,state,steps,camera_height_m,zoom,pitch_deg,roll_deg,moved_m,light,score_group,original_file,notes
-photo-001.jpg,21.80,,80,1.53,1.082,-14.34,1.08,0,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-002.jpg,16.80,,60,1.53,1.082,-14.28,0.94,4.9999,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-003.jpg,11.80,,40,1.53,1.082,-14.30,0.99,5.0122,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-004.jpg,9.80,,32,1.53,1.082,-14.19,1.03,1.9943,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-005.jpg,7.80,,24,1.53,1.082,-14.24,0.92,1.9864,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-006.jpg,6.80,,20,1.53,1.082,-14.41,0.95,1.0103,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-007.jpg,5.80,,16,1.53,1.082,-14.45,0.93,1.0105,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-008.jpg,5.30,,14,1.53,1.082,-14.40,0.96,0.5030,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-009.jpg,4.80,,12,1.53,1.082,-14.33,0.95,0.4965,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-010.jpg,4.30,,10,1.53,1.082,-14.34,0.97,0.5075,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-011.jpg,4.05,,9,1.53,1.082,-14.45,0.88,0.2640,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-012.jpg,3.80,,8,1.53,1.082,-14.41,0.99,0.2500,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-013.jpg,3.55,,7,1.53,1.082,-14.47,0.92,0.2780,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-014.jpg,3.30,,6,1.53,1.082,-14.50,1.03,0.2501,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-015.jpg,3.05,,5,1.53,1.082,-14.44,1.01,0.2555,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-016.jpg,2.80,,4,1.53,1.082,-14.46,0.95,0.2631,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-017.jpg,2.55,,3,1.53,1.082,-14.43,0.88,0.2583,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-018.jpg,2.30,,2,1.53,1.082,-14.40,0.96,0.2444,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-019.jpg,2.05,,1,1.53,1.082,-14.47,0.89,0.2499,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-020.jpg,1.80,,0,1.53,1.082,-14.61,1.06,0.2489,overcast,main,,"distance: same step schedule as corner_A, first photo 20 m; same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)"
-photo-021.jpg,-0.81,past,-10,1.53,1.082,-14.38,0.90,2.6110,overcast,main,,beyond the 0 m photo by the distance moved (inferred); same lens as before; shifted +1.8 m: 0 m point was before the slab edge (estimated from the photos)
+file,dist_m,camera_height_m,light
+photo-001.jpg,21.80,1.53,overcast
+photo-002.jpg,16.80,1.53,overcast
+photo-003.jpg,11.80,1.53,overcast
+photo-004.jpg,9.80,1.53,overcast
+photo-005.jpg,7.80,1.53,overcast
+photo-006.jpg,6.80,1.53,overcast
+photo-007.jpg,5.80,1.53,overcast
+photo-008.jpg,5.30,1.53,overcast
+photo-009.jpg,4.80,1.53,overcast
+photo-010.jpg,4.30,1.53,overcast
+photo-011.jpg,4.05,1.53,overcast
+photo-012.jpg,3.80,1.53,overcast
+photo-013.jpg,3.55,1.53,overcast
+photo-014.jpg,3.30,1.53,overcast
+photo-015.jpg,3.05,1.53,overcast
+photo-016.jpg,2.80,1.53,overcast
+photo-017.jpg,2.55,1.53,overcast
+photo-018.jpg,2.30,1.53,overcast
+photo-019.jpg,2.05,1.53,overcast
+photo-020.jpg,1.80,1.53,overcast
+photo-021.jpg,-0.81,1.53,overcast

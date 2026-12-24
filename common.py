@@ -11,15 +11,32 @@ def states_of(d, near_m):
     return np.where(np.isnan(d), 0, np.where(d < 0, 3, np.where(d <= near_m, 2, 1)))
 
 
+APP_ZOOM = 1.082                # photos from the capture app carry no lens data: iPhone 15 main camera, relative to the rendered lens
+
+
 def real_rows(folder="data/real_photos"):
-    """rows of every <folder>/<corner>/distance_ground_truth.csv, farthest photo first, with corner_id (the folder name) and the photo's path added"""
-    rows = []
+    """one row per real photo, farthest first within each <folder>/<corner>/. Joined by file name from
+    distance_ground_truth.csv: file, dist_m, camera_height_m, light. dist_m can also be "none" (no corner ahead) or "unmeasured" (corner ahead, distance not measured);
+    measurements.csv (only if the phone recorded it): pitch_deg, roll_deg (90 added: 0 = level), moved_m = distance_m, the metres walked since the previous photo, towards the corner.
+    Added: corner_id (folder name), path, zoom, state (only where dist_m is a word) and score_group: "level phone" = measured walk without phone readings, else "main"."""
+    rows = []; read = lambda f: list(csv.DictReader(open(f, encoding="utf-8-sig", newline="")))
     for f in sorted(glob.glob(os.path.join(folder, "*", "distance_ground_truth.csv"))):
-        c = os.path.dirname(f)
-        with open(f, encoding="utf-8-sig", newline="") as g:
-            rows += sorted((dict(r, corner_id=os.path.basename(c), path=os.path.join(c, r["file"])) for r in csv.DictReader(g)), key=lambda r: -float(r["dist_m"]))
+        c = os.path.dirname(f); G = read(f); m = os.path.join(c, "measurements.csv"); M = {r["file"]: r for r in read(m)} if os.path.exists(m) else None
+        lost = [r["file"] for r in G if not os.path.exists(os.path.join(c, r["file"])) or (M is not None and r["file"] not in M)]
+        if lost:
+            print(f"SKIPPED {os.path.basename(c)}: distance_ground_truth.csv lists {len(lost)} photos that are not in the folder or in measurements.csv, first {lost[0]}"); continue
+        for r in G:
+            r["state"] = {"none": "none", "unmeasured": "approaching"}.get(r["dist_m"], ""); r["dist_m"] = "nan" if r["state"] else r["dist_m"]
+        G.sort(key=lambda r: 0 if r["state"] else -float(r["dist_m"]))
+        if M and float(M[G[0]["file"]]["distance_m"] or 0):
+            raise SystemExit(f"{m}: the farthest photo, {G[0]['file']}, must be the start of the walk (empty distance_m). Was this walk taken backwards?")
+        for r in G:
+            q = M[r["file"]] if M else {}
+            r.update(corner_id=os.path.basename(c), path=os.path.join(c, r["file"]), zoom=APP_ZOOM if M else "", pitch_deg=q.get("pitch_deg", ""), roll_deg=float(q["roll_deg"]) + 90 if M else "",
+                     moved_m="" if not M else float(q["distance_m"] or 0), score_group="level phone" if not M and not r["state"] else "main")
+        rows += G
     if not rows:
-        raise SystemExit(f"no <corner>/distance_ground_truth.csv under {folder}")
+        raise SystemExit(f"no usable <corner>/distance_ground_truth.csv under {folder}")
     return rows
 
 
