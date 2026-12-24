@@ -15,11 +15,12 @@ Trained on synthetic Blender (Cycles) scenes with exact distance labels; evaluat
 | `render/scenery.py` | trees, cars, houses, shops, traffic signals, street lamps |
 | `tools/fetch_assets.py` | downloads the CC0 textures and skies used by `--photo-assets data/assets` |
 | `train_marks.py` | trains the marks model: a ResNet18 marks the horizon, far kerb and near kerb; the distance follows from geometry (phone height, lens, pitch and roll) and is followed from photo to photo with the metres moved; without movement data it uses the street width remembered over frames |
-| `eval_marks.py` | scores a weights file on the real photos and draws the marks: `python eval_marks.py --weights runs/tilt_seed0.pt --sheet out.jpg` |
+| `eval_marks.py` | scores a weights file on the real photos, with one total per `score_group`, and draws the marks: `python eval_marks.py --weights runs/tilt_seed0.pt --sheet out.jpg` |
 | `common.py` | dataset loading, image preparation, colour augmentation, scores |
 | `zoom.py` | lens length of a photo relative to the rendered camera, from the photo's EXIF |
-| `data/real_steps/` | 43 real photos (corner A at 0-20 m, corner B at 0.25-20 m, 4 mid-block) + `ground_truth.csv`, which also lists the tilted walks (photos are not tracked by git) |
-| `data/tilt_photos/` | two tilted walks with the phone's own `measurements.csv` (photos are not tracked by git) |
+| `data/real_photos/<corner>/` | all 85 real photos, one folder per place: `corner_A` (20), `corner_B` (19), `light_corner` (21), `res_corner` (21), `midblock_1` (4). `photo-001.jpg` is the farthest. Photos are not tracked by git |
+| `.../distance_ground_truth.csv` | one row per photo: `dist_m` (metres to the corner; in `midblock_1`, metres from the first photo taken), phone height, lens, pitch, roll, `moved_m`, `score_group`, and `original_file` (iPhone name) where the photo was renamed |
+| `.../measurements.csv` | tilted walks only: the phone's own readings, unchanged |
 | `docs/` | capture protocols, printable checklist, legacy iPhone 15 camera notes. Out of date: they still say level phone and 5 ft |
 | `PAPER_DRAFT.md` | working paper draft. Out of date: describes the removed first model and 5 ft |
 
@@ -38,8 +39,15 @@ python eval_marks.py --weights runs/tilt_seed0.pt --sheet out.jpg
 
 ## Status (2026-12-23)
 Capture plan: landscape photos tilted about 15 degrees down, each with the phone's pitch, roll and the distance moved since the previous photo
-(optional columns `pitch_deg`, negative = down, `roll_deg` and `moved_m` in `ground_truth.csv`). The first two such walks (21 photos each,
-`data/tilt_photos`, phone height 1.53 m) are in `ground_truth.csv`; the older 43 photos are near level and have no sensor data.
+(optional columns `pitch_deg`, negative = down, `roll_deg` and `moved_m` in `distance_ground_truth.csv`). The first two such walks (21 photos each,
+phone height 1.53 m) are `light_corner` and `res_corner`; the older 43 photos are near level and have no sensor data.
+
+The column `score_group` splits the real photos into two totals:
+- **main** (46): the two tilted walks, plus the 4 mid-block photos. Those 4 are level too, but they include the only real photos with no corner ahead.
+- **level phone** (39): corners A and B. Level phone, no sensors, so not the planned way of taking photos. Kept as a separate check.
+
+Until 2026-12-23 there was one total over all 85 photos: 62 / 72 / 71 correct. The main total is higher because the harder level photos are
+counted separately, not because the model improved.
 
 Trained on 6,912 synthetic frames (half near level, half tilted; 1,152 of them held out). Three training runs (seed 0 / 1 / 2), threshold 10 ft.
 
@@ -47,12 +55,15 @@ Trained on 6,912 synthetic frames (half near level, half tilted; 1,152 of them h
 |---|---|---|---|---|
 | Synthetic, tilted, simulated sensors (576) | 575 / 575 / 575 | 155 / 155 / 155 of 155 | 1 / 1 / 1 | 0.09 / 0.09 / 0.08 m |
 | same, pitch off 1 deg and movement off 5% | 557 / 555 / 558 | 144 / 142 / 144 of 155 | 8 / 8 / 7 | 0.23 / 0.24 / 0.21 m |
-| Real corner A (20), photos only | 12 / 16 / 16 | 4 / 8 / 8 of 12 | 0 | 1.82 / 0.82 / 0.95 m |
-| Real corner B (19), photos only | 10 / 12 / 11 | 2 / 4 / 3 of 11 | 0 | 2.88 / 1.92 / 2.11 m |
-| Real corner A, movement from the labels, 10% error added | 17.3 / 17.6 / 17.1 | 9.5 / 9.8 / 9.6 of 12 | 0.2 / 0.3 / 0.5 | 0.55 / 0.46 / 0.51 m |
-| Real corner B, movement from the labels, 10% error added | 17.2 / 17.3 / 16.7 | 9.4 / 9.3 / 8.7 of 11 | 0.2 / 0.0 / 0.0 | 0.41 / 0.43 / 0.65 m |
-| **Real tilted, light corner (21), real sensors** | 16 / 21 / 20 | 8 / 12 / 12 of 12 | 1 / 0 / 1 | 0.81 / 0.12 / 0.26 m |
-| **Real tilted, residential corner (21), real sensors, labels shifted** | 20 / 20 / 20 | 5 / 5 / 5 of 5 | 1 / 1 / 1 | 0.14 / 0.22 / 0.10 m |
+| **Main total (46)** | 40 / 45 / 44 | 13 / 17 / 17 of 17 | 2 / 1 / 2 | 0.49 / 0.17 / 0.18 m |
+| Main: tilted, light corner (21), real sensors | 16 / 21 / 20 | 8 / 12 / 12 of 12 | 1 / 0 / 1 | 0.81 / 0.12 / 0.26 m |
+| Main: tilted, residential corner (21), real sensors, labels shifted | 20 / 20 / 20 | 5 / 5 / 5 of 5 | 1 / 1 / 1 | 0.14 / 0.22 / 0.10 m |
+| Main: mid-block (4), photos only | 4 / 4 / 4 | - | 0 | - |
+| **Level phone total (39)**, photos only | 22 / 27 / 27 | 6 / 11 / 11 of 23 | 0 | 2.34 / 1.36 / 1.52 m |
+| Level phone: corner A (20), photos only | 12 / 16 / 16 | 4 / 8 / 8 of 12 | 0 | 1.82 / 0.83 / 0.95 m |
+| Level phone: corner B (19), photos only | 10 / 11 / 11 | 2 / 3 / 3 of 11 | 0 | 2.90 / 1.93 / 2.12 m |
+| Level phone: corner A, movement from the labels, 10% error added | 17.3 / 17.6 / 17.1 | 9.5 / 9.8 / 9.6 of 12 | 0.2 / 0.3 / 0.5 | 0.55 / 0.46 / 0.51 m |
+| Level phone: corner B, movement from the labels, 10% error added | 17.2 / 17.3 / 16.7 | 9.4 / 9.3 / 8.7 of 11 | 0.2 / 0.0 / 0.0 | 0.41 / 0.43 / 0.65 m |
 
 **The residential row is not independent.** Its measured distances were shifted by +1.8 m because the slab edge was still that far ahead in the photo
 labelled 0 m. The 1.8 m comes from marking the slab edge by hand, with the same height, lens and pitch the model uses. With the distances as measured:
@@ -66,4 +77,5 @@ The gain comes from the sensors, not from the added tilted training scenes: weig
 sensor data. Not usable as an alert yet: two walks are too few, and one of three runs lost the kerb early at the light corner.
 
 Corner A was used to diagnose colour and zoom problems, so it is not an independent test. Corner B step counts between the first and last photo
-were inferred from the corner A pattern.
+were inferred from the corner A pattern. Corner A looks like the same intersection as the residential corner, and corner B the same as the light
+corner, so the real photos cover about two corners, not four.

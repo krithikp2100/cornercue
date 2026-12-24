@@ -1,5 +1,5 @@
 """Shared by training and evaluation: states, dataset loading, image preparation, colour augmentation, scores."""
-import csv, os
+import csv, glob, os
 import cv2, numpy as np, torch, torchvision
 
 STATES = ["none", "approaching", "near", "past"]
@@ -9,6 +9,18 @@ MEAN, STD = np.array([0.485, 0.456, 0.406], np.float32), np.array([0.229, 0.224,
 
 def states_of(d, near_m):
     return np.where(np.isnan(d), 0, np.where(d < 0, 3, np.where(d <= near_m, 2, 1)))
+
+
+def real_rows(folder="data/real_photos"):
+    """rows of every <folder>/<corner>/distance_ground_truth.csv, farthest photo first, with corner_id (the folder name) and the photo's path added"""
+    rows = []
+    for f in sorted(glob.glob(os.path.join(folder, "*", "distance_ground_truth.csv"))):
+        c = os.path.dirname(f)
+        with open(f, encoding="utf-8-sig", newline="") as g:
+            rows += sorted((dict(r, corner_id=os.path.basename(c), path=os.path.join(c, r["file"])) for r in csv.DictReader(g)), key=lambda r: -float(r["dist_m"]))
+    if not rows:
+        raise SystemExit(f"no <corner>/distance_ground_truth.csv under {folder}")
+    return rows
 
 
 def load(srcs, split, near_m):

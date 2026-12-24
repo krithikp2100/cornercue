@@ -105,6 +105,12 @@ def parse_args():
     ap.add_argument("--cam-height", type=float, nargs=2, default=(1.2, 1.8), help="phone height range (m), one value per clip")
     ap.add_argument("--pitch-clip-sigma", type=float, default=1.6, help="spread of the walker's habitual phone tilt, one value per clip (deg); --pitch-sigma is added per frame")
     ap.add_argument("--traffic-prob", type=float, default=0.0, help="share of junction clips with cars driving along the cross street")
+    ap.add_argument("--close-traffic-prob", type=float, default=0.0, help="share of the --traffic-prob clips where a car passes in the nearest lane, right in front of the walker")
+    ap.add_argument("--slant-prob", type=float, default=0.0, help="share of residential-geometry junctions whose cross-street kerb runs diagonally across the walker's path")
+    ap.add_argument("--slant", type=float, nargs=2, default=(12.0, 30.0), help="kerb slant range for those (deg)")
+    ap.add_argument("--gutter", type=float, nargs=2, default=(0.4, 0.4), help="width range of the concrete gutter between kerb and asphalt (m)")
+    ap.add_argument("--unmarked-prob", type=float, default=0.0, help="share of residential-geometry junctions without crosswalk paint on the walker's crossing")
+    ap.add_argument("--min-ground", type=float, default=0.0, help="render a frame again with more exposure if the lower half of the picture is darker than this (mean 0-255)")
     ap.add_argument("--roll-sigma", type=float, default=0.8, help="frame-to-frame sideways tilt of the phone (deg)")
     ap.add_argument("--signal-prob", type=float, default=0.0, help="share of residential-geometry junctions with traffic lights (mast arms, pedestrian heads) instead of stop signs")
     ap.add_argument("--lighting", default="overcast:1", help="photo mode: weights, e.g. overcast:.35,sunny:.25,lowsun:.12,dusk:.12,night:.16")
@@ -161,6 +167,12 @@ def jpeg_artifacts(rgb_, quality):
     out[:H8, :W8, 1] = (Yq - 0.344136 * Cbq - 0.714136 * Crq) / 255
     out[:H8, :W8, 2] = (Yq + 1.772 * Cbq) / 255
     return np.clip(out, 0, 1)
+
+
+def load_ground(path):
+    """mean brightness (0-255) of the lower half of a saved picture"""
+    im = bpy.data.images.load(path, check_existing=False); w, h = im.size; px = np.empty(w * h * 4, np.float32); im.pixels.foreach_get(px); bpy.data.images.remove(im)
+    return float(px.reshape(h, w, 4)[:h // 2, :, :3].mean() * 255)     # Blender rows start at the bottom
 
 
 def phone_look(path, rng, glare_prob=0.4, jpeg=True):
@@ -1034,8 +1046,16 @@ class Corner:
     out, so it can never cover a ramp. Kerb radius R < parkway width: both ramps sit on the straight kerb and the corner label (v = 0) is exact."""
     KW, TOP, LOW, RL, FL = 0.16, 0.15, 0.012, 1.5, 0.55      # kerb width, kerb top, dropped-kerb lip, ramp length, side flare width
 
-    def __init__(self, pw, U, Vmax, ramp, P):
-        self.pw, self.U, self.Vmax, self.ramp, self.P, self.R = pw, U, Vmax, ramp, P, pw - 0.15
+    def __init__(self, pw, U, Vmax, ramp, P, slant=0.0, gutter=0.4):
+        self.pw, self.U, self.Vmax, self.ramp, self.P, self.R, self.P0, self.gut = pw, U, Vmax, ramp, P, pw - 0.15, P, gutter
+        self.uk = np.linspace(0.0, U + 1.1, 600); self.gk = np.zeros(600)
+        if slant:                                             # diagonal kerb: everything between kerb and cross sidewalk shifts together by g(u)
+            t = np.interp(self.uk, [0, pw - 1.2, pw - 0.1, U, U + 1.1], [0, 0, 1, 1, 0]) * math.tan(math.radians(slant)); du = self.uk[1]
+            self.gk = np.append(np.cumsum(((t[1:] + t[:-1]) / 2 * du)[::-1])[::-1], 0.0)
+            self.P = lambda u, v: P(u, v + self.g(u) * np.clip((pw - v) / (pw - self.KW - self.RL - 0.09), 0, 1))
+
+    def g(self, u):                                           # how far the kerb reaches back towards the walker at u (0 = straight kerb)
+        return np.interp(u, self.uk, self.gk)
 
     def _s(self, w):                                          # 0 on the ramp, 1 beyond the flare (w = coordinate across the ramp)
         t = np.clip(np.maximum(self.pw - w, w - self.U) / self.FL, 0, 1)
@@ -1132,13 +1152,16 @@ class Corner:
         for u, v, nu_, nv_ in path:
             h = self.TOP if not self.ramp else self.LOW + (self.TOP - self.LOW) * float(self._s(u) if v < 1e-6 else self._s(v) if u < 1e-6 else min(self._s(u), self._s(v)))
             k = max(h - 0.012, 0.004)
-            for d, zz in ((-0.40, -0.03), (-0.40, 0.010), (-0.02, 0.007), (0.0, min(0.02, k)), (0.012, k), (0.035, h), (KW, h), (KW, -0.05)):
+            for d, zz in ((-self.gut, -0.03), (-self.gut, 0.010), (-0.02, 0.007), (0.0, min(0.02, k)), (0.012, k), (0.035, h), (KW, h), (KW, -0.05)):
                 V.append((u + nu_ * d, v + nv_ * d, zz))
         for i in range(len(path) - 1):
             F.extend((i * m + j, (i + 1) * m + j, (i + 1) * m + j + 1, i * m + j + 1) for j in range(m - 1))
         self.mesh("kerb", V, F, kerb, col)
         # asphalt between the straight road edges and the rounded kerb
-        self.mesh("corner_asphalt", [(-0.02, -0.02, 0), (R, -0.02, 0), (R, R, 0), (-0.02, R, 0)], [(0, 1, 2, 3)], asp, col)
+        flat = lambda u0, u1, v1: np_mesh("corner_asphalt", [(*self.P0(u, v), 0) for u, v in ((u0, -0.02), (u1, -0.02), (u1, v1), (u0, v1))], [(0, 1, 2, 3)], asp, col)
+        flat(-0.02, R, R)
+        if self.gk[0] > 0:
+            flat(R, U + 1.2, float(self.gk[0]) + 0.1)
 
     def tactile(self, sw_, mat, col):
         """ADA detectable warning tile: 0.6 m deep, full ramp width, at the road edge, real truncated domes on a 60 mm grid"""
@@ -1251,8 +1274,8 @@ def lanes(width):
 
 class Traffic:
     """cars driving along the cross street: a new random position in every frame, some right in front of the walker"""
-    def __init__(self, col, M, yi, cs, n):
-        self.r, self.cars, self.yi, self.cs = M.arng, [], yi, cs
+    def __init__(self, col, M, yi, cs, n, close=False):
+        self.r, self.cars, self.yi, self.cs, self.close = M.arng, [], yi, cs, close
         self.still = [tuple(o.location[:2]) for o in col.objects if o.name.startswith("car") and abs(o.location.y - yi) < cs / 2]
         for _ in range(n):
             old = set(col.objects); add_car(col, M, self.r, 0.0, 0.0); self.cars.append([o for o in col.objects if o not in old and o.parent is None][0])
@@ -1264,6 +1287,8 @@ class Traffic:
             for _ in range(12):
                 near = self.r.random() < 0.5; off = (self.r.integers(nl) + 0.5) * half / nl          # right-hand traffic: the near half drives to the right
                 x = cx + (self.r.uniform(-5, 7) if k == 0 and self.r.random() < 0.6 else self.r.uniform(-28, 32)); y = self.yi + (off - half if near else half - off)
+                if k == 0 and self.close:                     # nearest lane, crossing the view
+                    near, x, y = True, cx + self.r.uniform(-4, 6), self.yi - half + 0.5 * half / nl
                 if all(abs(x - u) > 5.6 or abs(y - v) > 2.1 for u, v in taken) and (abs(x - cx) > 4.5 or y - cy > 2.6):
                     o.location = (x, y, 0); o.rotation_euler = (0, 0, -math.pi / 2 if near else math.pi / 2); taken.append((x, y)); break
 
@@ -1343,8 +1368,9 @@ def build_world(col, M, rng, p):
         # four marked crosswalks: two parallel lines along the walking direction, cw_w apart
         if p.get("ladder"):        # continental crosswalk: bars parallel to the traffic they stop, spaced along the walking direction
             bw, pitch = rng.uniform(0.4, 0.6), rng.uniform(0.9, 1.25)
-            for xc in (xcR, xcL):                                  # across the cross street: bars along x
-                for yb in np.arange(r0 + 0.45, r1 - 0.3, pitch):
+            for xc in () if H and H.get("unmarked") else (xcR, xcL):   # across the cross street: bars along x
+                gx, dg = H.get("reach", 0.0) if H else 0.0, H.get("gutter", 0.4) - 0.4 if H else 0.0      # diagonal kerb: the crossing is longer
+                for yb in np.arange(r0 - gx + 0.45 + dg, r1 + gx - 0.3 - dg, pitch):
                     slab(col, "cw", wht, xc - cw_w / 2, xc + cw_w / 2, yb - bw / 2, yb + bw / 2, 0, 0.004)
             for ya, yb_ in ((r0 - cw_w - cwo, r0 - cwo), (r1 + cwo, r1 + cw_w + cwo)):     # across the main road: bars along y
                 for xb in np.arange(-road + 0.45, -0.3, pitch):
@@ -1352,9 +1378,9 @@ def build_world(col, M, rng, p):
         else:
             for yb in (r0 - cwo - LW / 2, r0 - cw_w - cwo + LW / 2, r1 + cwo + LW / 2, r1 + cw_w + cwo - LW / 2):
                 slab(col, "cw", wht, -road, 0.0, yb - LW / 2, yb + LW / 2, 0, 0.004)
-            for xc in (xcR, xcL):
+            for xc in () if H and H.get("unmarked") else (xcR, xcL):
                 for xb in (xc - cw_w / 2 + LW / 2, xc + cw_w / 2 - LW / 2):
-                    slab(col, "cw", wht, xb - LW / 2, xb + LW / 2, r0, r1, 0, 0.004)
+                    slab(col, "cw", wht, xb - LW / 2, xb + LW / 2, r0 - (2 * H.get("reach", 0.0) if H else 0.0), r1 + (2 * H.get("reach", 0.0) if H else 0.0), 0, 0.004)
         # 24 in stop lines, one per approach (right-hand traffic)
         ysn, ysf = r0 - cw_w - cwo - 1.5, r1 + cw_w + cwo + 1.5
         slab(col, "stopline", wht, -road / 2 - 0.05, -0.05, ysn - SLW / 2, ysn + SLW / 2, 0, 0.004)
@@ -1385,7 +1411,7 @@ def build_world(col, M, rng, p):
         for xs in (+1, -1):
             for ys in (+1, -1):
                 P = lambda u, v, xs=xs, ys=ys: (u if xs > 0 else -road - u, r1 + v if ys > 0 else r0 - v)
-                C = corners[xs, ys] = Corner(pw, U_, (y1 - r1) if ys > 0 else (r0 - y0), bool(p.get("ramp")), P)
+                C = corners[xs, ys] = Corner(pw, U_, (y1 - r1) if ys > 0 else (r0 - y0), bool(p.get("ramp")), P, H.get("slant", 0.0), H.get("gutter", 0.4))
                 C.build(col, M, grass, walk, ramp_m, curb_m, asp, tact, flare)
         near_v = (8.0, 92.0) if p.get("far") else (0.0, 44.0)      # stretch of sidewalk the camera uses, back from the kerb: same ground detail everywhere
         add_tar_seals(col, M, -road + 0.45, -0.45, max(r0 - near_v[1], y0), r1 + 14, int(M.arng.integers(8, 28) * (near_v[1] + 14 + cs) / 38))
@@ -1723,7 +1749,7 @@ def main():
     af = ac = None
     if a.approach_dataset:
         af = open(os.path.join(a.out, "approach.csv"), "w", newline=""); ac = csv.writer(af)
-        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast lighting wet control street_width_m far_kerb_dist_m roll_deg moved_m".split())
+        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast lighting wet control street_width_m far_kerb_dist_m roll_deg moved_m kerb_slant_deg gutter_m unmarked".split())
     for split, n_clips in (("train", a.train_clips), ("val", a.val_clips)):
         seq = f"synth_walk_{split}"
         imgdir = os.path.join(a.out, "data_2d_raw", seq, "image_00", "data_rect"); os.makedirs(imgdir, exist_ok=True)
@@ -1774,9 +1800,15 @@ def main():
                 cs = rng.uniform(*a.signal_street_width) if sig else rng.uniform(*a.street_width) if hood else rng.uniform(6.5, 10.0)     # cross street width
                 if hood:
                     pw_, swn_ = rng.uniform(2.0, 3.4), rng.uniform(1.4, 1.8)       # grass parkway, sidewalk
+                    q_ = np.random.default_rng([a.seed, 13, 0 if split == "train" else 1, clip])      # own rng: scenes without these options stay the same
+                    slant_, gutter_, close_ = q_.uniform(*a.slant) if q_.random() < a.slant_prob else 0.0, q_.uniform(*a.gutter), q_.random() < a.close_traffic_prob
+                    unmarked_ = q_.random() < a.unmarked_prob
+                    if slant_:
+                        pw_ = q_.uniform(4.0, 5.2)                                 # wide-radius corner: cross sidewalk further back
                     foot = pw_ + swn_
                     p.update(sw_w=foot, sw2_w=foot, cam_x=pw_ + swn_ / 2 + rng.uniform(-0.3, 0.3),
-                             hood=dict(pw=pw_, swn=swn_, lawn=rng.uniform(7.0, 12.0)))
+                             hood=dict(pw=pw_, swn=swn_, lawn=rng.uniform(7.0, 12.0), slant=slant_, gutter=gutter_, unmarked=unmarked_))
+                    p["hood"]["reach"] = float(Corner(pw_, foot, 9.0, True, None, slant_).g(pw_ + swn_ / 2))      # kerb shift on the crosswalk's middle line
                     csw, xcR, xcL, tx = foot, pw_ + swn_ / 2, -road - (pw_ + swn_ / 2), pw_ / 2
                 else:
                     csw = rng.uniform(2.5, 3.5)
@@ -1817,7 +1849,7 @@ def main():
                     for k in range(int(rng.integers(1, 6)) if par_light != "green" else 0):
                         add_car(col, M, rng, -road * (0.75 if road < 11 else rng.choice([0.64, 0.87])), qy + 6.6 * k + rng.uniform(0, 1), math.pi)
                 if hood:
-                    add_hydrant(col, M, rng, tx if rng.random() < 0.5 else -road - tx, yi + (cs / 2 + 1.2 if rng.random() < 0.5 else -cs / 2 - 1.2))
+                    add_hydrant(col, M, rng, tx if rng.random() < 0.5 else -road - tx, yi + (cs / 2 + 1.2 if rng.random() < 0.5 else -cs / 2 - 1.2) * (1 + REAL["corners"][1, -1].g(tx) / (cs / 2 + 1.2)))
             else:
                 par_light, cross_light = ("green", "red") if state == "walk" else rng.choice([("yellow", "red"), ("red", "green")])
                 yaw = math.radians(float(np.clip(rng.normal(0, 4), -8, 8)))
@@ -1885,7 +1917,9 @@ def main():
                         fwd = np.sort(rng.uniform(35.0, 80.0, size=a.frames))[::-1]
                 # mid-block clips keep the usual distance-to-sign spacing: no junction anywhere in view -> state "none"
             kept = 0
-            traffic = Traffic(col, M, yi, cs, int(M.arng.integers(1, 2 + 2 * lanes(cs)))) if hood and not far and M.arng.random() < a.traffic_prob else None
+            kerb_g = REAL["corners"][1, -1].g if hood else (lambda x: 0.0)     # diagonal kerb: distances count to the kerb on the walker's own line
+            ref_y -= kerb_g(cx0)
+            traffic = Traffic(col, M, yi, cs, int(M.arng.integers(1, 2 + 2 * lanes(cs))), close_) if hood and not far and M.arng.random() < a.traffic_prob else None
             for i, dy in enumerate(fwd):
                 cy_ = ref_y - dy
                 phase = cy_ / 0.75 * 2 * math.pi
@@ -1905,17 +1939,26 @@ def main():
                         auto_exposure(scn, a, LIGHT[REAL["light"]][2] * M.arng.uniform(0.92, 1.08)); expo = scn.view_settings.exposure
                     scn.view_settings.exposure = expo + float(M.arng.normal(0, 0.08))
                 if a.approach_dataset:
+                    if inter:                                  # exact at this frame's sideways position
+                        walk_dy = dy; dy = dy + kerb_g(cx0) - kerb_g(pos.x)
+                    else:
+                        walk_dy = dy
                     state_ = "none" if (not inter or far) else ("past" if dy < 0 else ("near" if dy <= a.near_ft * 0.3048 else "approaching"))
                     name = f"{frame:010d}.png"
                     scn.render.filepath = os.path.join(imgdir, name)
                     bpy.ops.render.render(write_still=True)
+                    if a.min_ground:                           # a phone would not take a black picture either
+                        g_ = load_ground(scn.render.filepath)
+                        if g_ < a.min_ground:
+                            e_ = scn.view_settings.exposure; scn.view_settings.exposure = e_ + min(2.2 * math.log2(a.min_ground / max(g_, 1.0)), 3.5)
+                            bpy.ops.render.render(write_still=True); scn.view_settings.exposure = e_
                     if not a.no_phone_look:
                         phone_look(scn.render.filepath, np.random.default_rng([a.seed, 7, frame]), a.glare_prob, not a.no_jpeg)
                     ac.writerow([split, seq, clip, frame, f"data_2d_raw/{seq}/image_00/data_rect/{name}", scene_name, state_,
                                  f"{dy:.3f}" if (inter and not far) else "", f"{pos.z:.3f}", f"{pitch_deg:.2f}", f"{math.degrees(cam.rotation_euler[2]):.2f}",
                                  f"{sky['sun_elev']:.1f}", sky["overcast"], REAL.get("light", ""), int(bool(REAL.get("wet"))), "signal" if sig else "stop" if root else "none",
-                                 *((f"{cs:.3f}", f"{dy + cs:.3f}") if (inter and not far) else ("", "")),
-                                 f"{roll_deg:.2f}", f"{fwd[i - 1] - dy:.3f}" if i else ""])                       # moved_m: walked since the previous frame of the clip
+                                 *((f"{cs + 2 * kerb_g(pos.x):.3f}", f"{dy + cs + 2 * kerb_g(pos.x):.3f}") if (inter and not far) else ("", "")),
+                                 f"{roll_deg:.2f}", f"{fwd[i - 1] - walk_dy:.3f}" if i else "", *((f"{slant_:.1f}", f"{gutter_:.2f}", int(unmarked_)) if hood else ("", "", ""))])                       # moved_m: walked since the previous frame of the clip
                     frame += 1; kept += 1
                     continue
                 if a.approach_dists:

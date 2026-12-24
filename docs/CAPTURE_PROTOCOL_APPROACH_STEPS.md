@@ -53,11 +53,11 @@ That is 21 distances, about 42 photos per corner. The photo order is the walk or
 - About 170 photos in total (more photos than protocol A, because there are more distances, but no chalk marks to lay out).
 
 ## 5. Record sheet
-CSV, one row per photo: `file, corner_id, steps, dist_m, camera_height_m, light, notes`, where `dist_m = steps * 0.25`.
+CSV, one row per photo: `file, steps, dist_m, camera_height_m, light, notes`, where `dist_m = steps * 0.25`.
 
-Example: `IMG_1500.jpg, corner_A, 6, 1.50, 1.6, sun, no cars`
+Example: `photo-014.jpg, 6, 1.50, 1.6, sun, no cars`
 
-Save as `data/real_steps/ground_truth.csv` with the photos beside it. Do not commit the photos.
+Save as `data/real_photos/<corner>/distance_ground_truth.csv`, one folder per corner, with the photos beside it (`photo-001.jpg` = farthest). Do not commit the photos.
 
 ## 6. Known error and how I will handle it
 - Step length error of 2% gives 0.2 m at 10 m and 0.4 m at 20 m. It is small near the kerb (under 0.05 m at 2 m), which is where the 5 ft decision is made.

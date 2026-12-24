@@ -1,22 +1,22 @@
 """Score a marks model (train_marks.py) on the measured real photos and draw its marks.
 
-    python eval_marks.py --weights marks.pt [--photos data/real_steps] [--sheet out.jpg]
+    python eval_marks.py --weights marks.pt [--photos data/real_photos] [--sheet out.jpg]
 """
-import argparse, csv, os
+import argparse
 import cv2, numpy as np, torch
-from common import STATES, crop169, prepare, state_from_distance
+from common import STATES, crop169, prepare, real_rows, state_from_distance
 from train_marks import MarksNet, follow, run_marks, walk
 from zoom import zoom_of
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--weights", required=True); ap.add_argument("--photos", default="data/real_steps"); ap.add_argument("--sheet", default="")
+ap.add_argument("--weights", required=True); ap.add_argument("--photos", default="data/real_photos"); ap.add_argument("--sheet", default="")
 ap.add_argument("--zoom", type=float, default=0.0, help="lens relative to the rendered camera; default: read from each photo")
 ap.add_argument("--moved-from-steps", action="store_true", help="photos without moved_m: take it from the measured distances (a stand-in for motion tracking, optimistic)")
 a = ap.parse_args(); dev = "cuda" if torch.cuda.is_available() else "cpu"
 ck = torch.load(a.weights, map_location=dev, weights_only=False); near = ck["near_m"]
 model = MarksNet(False).to(dev); model.load_state_dict(ck["state"])
-rows = list(csv.DictReader(open(os.path.join(a.photos, "ground_truth.csv")))); rows.sort(key=lambda r: (r["corner_id"], -float(r["dist_m"])))
-paths = [os.path.join(a.photos, r["file"]) for r in rows]; ims = [cv2.imread(p) for p in paths]
+rows = real_rows(a.photos)
+paths = [r["path"] for r in rows]; label = [f'{r["corner_id"]} {r["file"][6:9]}' for r in rows]; ims = [cv2.imread(p) for p in paths]
 h = np.array([float(r["camera_height_m"]) for r in rows]); z = np.array([a.zoom or float(r.get("zoom") or 0) or zoom_of(p) for r, p in zip(rows, paths)])
 mid = np.array([r["corner_id"].startswith("mid") for r in rows]); d = np.array([float(r["dist_m"]) for r in rows])
 true = np.array([STATES.index(r["state"]) if r["state"] else 0 if m else 2 if x <= near else 1 for r, m, x in zip(rows, mid, d)])
@@ -30,15 +30,14 @@ moved[first] = 0; lost = {c for c, m in zip(clip, moved) if np.isnan(m)}; tracke
 trk = (np.where(tracked, follow(o, clip, np.nan_to_num(moved))[0], trk[0]), *trk[1:])
 used = "motion tracking" if tracked.all() else "tracked" if tracked.any() else "remembered width"
 st = state_from_distance(none, trk[0], near)
-print(f"phone height {h.min():.2f} m, zoom x{z.min():.3f}\nphoto  true                  | corner ahead  near kerb seen | far kerb  near kerb | street width  | corner: one photo  {used} -> state")
+print(f"phone height {h.min():.2f} m, zoom x{z.min():.3f}\nphoto             true                  | corner ahead  near kerb seen | far kerb  near kerb | street width  | corner: one photo  {used} -> state")
 for i, r in enumerate(rows):
-    print(f'{r["file"][-8:-4]}  {d[i]:5.2f} m {STATES[true[i]]:11s}  |    {o["corner"][i]:.2f}          {o["near_seen"][i]:.2f}      | {o["far"][i]:5.1f} m   {o["near"][i]:5.1f} m  | {trk[1][i]:5.1f} m {"measured" if trk[2][i] else "guessed "} | {one[0][i]:6.1f} m  {trk[0][i]:10.1f} m -> {STATES[st[i]]}{"" if st[i] == true[i] else "  WRONG"}')
-C = np.array(clip)
-for c in [*dict.fromkeys(clip), "all"]:
-    k = np.ones(len(rows), bool) if c == "all" else C == c
-    for name, t in (("one photo", one[0]), (used if c == "all" else "motion tracking" if tracked[k].all() else "remembered width", trk[0])):
+    print(f'{label[i]:16s}  {d[i]:5.2f} m {STATES[true[i]]:11s}  |    {o["corner"][i]:.2f}          {o["near_seen"][i]:.2f}      | {o["far"][i]:5.1f} m   {o["near"][i]:5.1f} m  | {trk[1][i]:5.1f} m {"measured" if trk[2][i] else "guessed "} | {one[0][i]:6.1f} m  {trk[0][i]:10.1f} m -> {STATES[st[i]]}{"" if st[i] == true[i] else "  WRONG"}')
+C = np.array(clip); G = np.array([r.get("score_group") or "main" for r in rows])             # optional column score_group: each group gets its own total, "main" first
+for c, k in [*((c, C == c) for c in dict.fromkeys(clip)), *((f"TOTAL {g}", G == g) for g in sorted(set(G), key=lambda g: (g != "main", g)))]:
+    for name, t in (("one photo", one[0]), ("motion tracking" if tracked[k].all() else "tracked" if tracked[k].any() else "remembered width", trk[0])):
         s = state_from_distance(none, t, near); hit = lambda q: int(((s == 2) & q & k).sum()); e = np.abs(t - d); m = k & ~mid; n6 = m & (d <= 6)
-        print(f"{c:12s} {name:16s}: correct {((s == true) & k).sum()}/{k.sum()}  near caught {hit(true == 2)}/{((true == 2) & k).sum()}  false near {hit(true != 2)}  corner missed {((s == 0) & (true != 0) & k).sum()}"
+        print(f"{c:17s} {name:16s}: correct {((s == true) & k).sum()}/{k.sum()}  near caught {hit(true == 2)}/{((true == 2) & k).sum()}  false near {hit(true != 2)}  corner missed {((s == 0) & (true != 0) & k).sum()}"
               + (f"  distance error {e[m].mean():.2f} m, within 6 m {e[n6].mean():.2f} m (bias {(t - d)[n6].mean():+.2f})" if m.any() else ""))
 if a.sheet:
     T = []
@@ -48,7 +47,7 @@ if a.sheet:
             if j == 0 or (o["corner"][i] > 0.5 and (j == 1 or o["near_seen"][i] > 0.5)):
                 x, y = o["marks"][i, j]; cv2.line(t, (int(x) - 60, round(y)), (int(x) + 60, round(y)), c, 2); cv2.circle(t, (int(x), round(y)), 4, c, -1)
         bar = np.zeros((52, 640, 3), np.uint8); col = (0, 255, 0) if st[i] == true[i] else (60, 60, 255)
-        cv2.putText(bar, f'{r["file"][-8:-4]} ' + (f"true {d[i]:.2f} m " if not mid[i] else "") + STATES[true[i]], (6, 20), 0, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
+        cv2.putText(bar, f'{label[i]} ' + (f"true {d[i]:.2f} m " if not mid[i] else "") + STATES[true[i]], (6, 20), 0, 0.6, (255, 255, 255), 1, cv2.LINE_AA)
         cv2.putText(bar, f"model: {STATES[st[i]]}" + (f"  corner {trk[0][i]:.1f} m  far {o['far'][i]:.1f} m  width {trk[1][i]:.1f} m" if st[i] else ""), (6, 43), 0, 0.6, col, 1, cv2.LINE_AA); T.append(np.vstack([bar, t]))
     while len(T) % 4: T.append(T[0] * 0)
     cv2.imwrite(a.sheet, np.vstack([np.hstack(T[i:i + 4]) for i in range(0, len(T), 4)]), [1, 88])

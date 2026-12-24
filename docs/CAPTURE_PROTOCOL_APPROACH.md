@@ -37,11 +37,11 @@ Goal: measure how well `approach_head.pt` tells "approaching" from "within 5 ft"
 - A corner has 14–16 marks x 2 photos = about 30 photos. 4 corners + the mid-block spot = about 125 photos.
 
 ## Record sheet (CSV, one row per photo)
-`file, corner_id, dist_m, camera_height_m, light (sun/overcast/low), notes`
+`file, dist_m, camera_height_m, light (sun/overcast/low), notes`
 
-Example: `IMG_1500.jpg, corner_A, 1.5, 1.6, sun, no cars`
+Example: `photo-012.jpg, 1.5, 1.6, sun, no cars`
 
-Save it as `data/real_tape/ground_truth.csv` and the photos next to it in `data/real_tape/`. Do not commit the photos (large, personal).
+Save it as `data/real_photos/<corner>/distance_ground_truth.csv`, one folder per corner, with the photos next to it (`photo-001.jpg` = farthest). Do not commit the photos (large, personal).
 
 ## What I will report
 - Confusion matrix over none / approaching / within 5 ft / past.
