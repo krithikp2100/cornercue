@@ -19,7 +19,7 @@ Trained on synthetic Blender (Cycles) scenes with exact distance labels; evaluat
 | `common.py` | dataset loading, image preparation, colour augmentation, scores |
 | `zoom.py` | lens length of a photo relative to the rendered camera, from the photo's EXIF |
 | `data/real_photos/<corner>/` | all 123 real photos, one folder per place: `corner_A` (20), `corner_B` (19), `corner_C` to `corner_F` (3 each), `corner_G` (8), `corner_H` (7), `corner_I` (5), `corner_J` (6), `light_corner` (21), `res_corner` (21), `midblock_1` (4). `photo-001.jpg` is the farthest, except in `corner_C` to `corner_F`, where it is the closest (0 m). Photos are not tracked by git |
-| `.../distance_ground_truth.csv` | measured by hand, one row per photo: `file`, `dist_m` (metres to the corner, or `none` = no corner ahead, or `unmeasured` = corner ahead but not measured), `camera_height_m`, `light`. In `corner_C` to `corner_F`, `corner_I` and `corner_J` the distances come from the phone's own movement, counted from the 0 m photo. `corner_G` and `corner_H` have no such file yet (0 m not confirmed), so they are not scored |
+| `.../distance_ground_truth.csv` | measured by hand, one row per photo: `file`, `dist_m` (metres to the corner, or `none` = no corner ahead, or `unmeasured` = corner ahead but not measured), `camera_height_m`, `light`. In `corner_C` to `corner_J` the distances come from the phone's own movement, counted from the 0 m photo. |
 | `.../measurements.csv` | tilted walks only: the phone's own readings (unchanged, except the two distance columns in `corner_C` to `corner_F`). `common.real_rows` takes pitch, roll and metres moved from here, matched by file name |
 | `docs/` | capture protocols, printable checklist, legacy iPhone 15 camera notes. Out of date: they still say level phone and 5 ft |
 | `PAPER_DRAFT.md` | working paper draft. Out of date: describes the removed first model and 5 ft |
@@ -54,43 +54,48 @@ The distance can be about 1 m off, and an early warning is better than a late on
 ### Real photos
 | Test | Correct, original | Warned within 10 ft, original | Warned within 10 ft, adjusted | Error at 0-6 m, original |
 |---|---|---|---|---|
-| **Main total (69)** | 59, 3 not sure, 7 wrong | 25 of 32 | 27 of 32 | 0.48 m, without C |
+| **Main total (84)** | 70, 3 not sure, 11 wrong | 26 of 36 | 28 of 36 | 0.54 m, without C |
 | light corner (21) | 18 | 10 of 12 | 12 of 12 | 0.73 m |
 | residential corner (21), labels shifted | 20 | 5 of 5 | 5 of 5 | 0.10 m |
 | C (3) | 0, 3 not sure | 0 of 3 | 0 of 3 | no distance |
 | D (3) | 3 | 3 of 3 | 3 of 3 | 0.40 m |
 | E (3), same place as `light_corner` | 3 | 2 of 2 | 2 of 2 | 0.68 m |
 | F (3), same place as `res_corner` | 3 | 2 of 2 | 2 of 2 | 0.29 m |
+| G (8), same place as `light_corner` | 5 | 0 of 2 | 0 of 2 | 1.86 m |
+| H (7), same place as `res_corner` | 6 | 1 of 2 | 1 of 2 | 0.08 m |
 | I (5) | 3 | 1 of 2 | 1 of 2 | 0.67 m |
 | J (6) | 5 | 2 of 3 | 2 of 3 | 0.81 m |
 | mid-block (4) | 4 | - | - | - |
 | **Level phone total (39)**, corners A and B | 33 | 17 of 23 | 22 of 23 | 0.79 m |
 
-Adjusted, "correct" against the plain 10 ft line is 54 of 69 (main) and 36 of 39 (level phone): intended early warnings count as wrong there.
-10 of the 13 photos taken 3.05 to 4.05 m away get one, and one photo farther out.
+Adjusted, "correct" against the plain 10 ft line is 65 of 84 (main) and 36 of 39 (level phone): intended early warnings count as wrong there.
+10 of the 13 photos taken 3.05 to 4.05 m away get one, and two photos farther out.
 
-The previous model under the same rules, original / adjusted: main 54 / 47 correct with 10 not sure, warned 21 / 21 of 32; level phone 28 / 33 correct, warned 12 / 18 of 23.
+The previous model under the same rules, original / adjusted, without G and H: main (69) 54 / 47 correct with 10 not sure, warned 21 / 21 of 32; level phone 28 / 33 correct, warned 12 / 18 of 23.
 It was better at the light corner (20 of 21 correct, 1 not sure, 0.13 m).
 
 **Known problems**
 - C: the near kerb is never seen (the photos start 2 m away), so the answer stays `not sure`. An app must treat that as caution, never as all clear.
-- I and J: "past" while standing at the kerb (0.7 and 0.6 m too far along). The margin does not help there.
+- G, H, I and J: "past" while standing at the kerb (1.9, 0.1, 0.7 and 0.6 m too far along), at G already 1.45 m before it. The margin does not help there.
+- G: the distance reads far too short from far away (12.7 m at a real 19.5 m), although the near kerb is marked about right. The cause is not settled. The sidewalk goes downhill and the model assumes
+  flat ground, but the phone recorded a drop of 0.91 m (`up_m` in `measurements.csv`), more than there is on site. A wrong phone pitch may be part of it. Using `up_m` was tested and not adopted:
+  better at G and J, worse at the light corner, no gain over all walks.
 - Light corner: the near kerb is marked too far away in the last metres, so the original warning comes late.
 - Errors can be larger than the 1 m margin. Not usable as an alert yet.
 
 **How far to trust these numbers**
 - The real photos were used to compare models and choose this one. Corner I also inspired the landing scenes, so it is not an independent test.
-- C to F, I and J: distances come from the phone's own movement, not a tape, so they are not independent of the movement the model is given.
+- C to J: distances come from the phone's own movement, not a tape, so they are not independent of the movement the model is given.
 - **The residential labels were shifted by +1.8 m** because the slab edge was still that far ahead in the photo labelled 0 m. The 1.8 m comes from marking the
   slab edge by hand, with the same height, lens and pitch the model uses. A tape measurement would settle it.
 
 ### Real photo set
 Capture plan: landscape photos tilted about 15 degrees down, each with the phone's pitch, roll and the distance moved since the previous photo
 (`measurements.csv`; `distance_m` must run towards the corner; for `corner_C` to `corner_F`, walked backwards from 0 m, it was turned around by hand).
-Start 8 to 10 m before the kerb, so that the near kerb is seen. Phone height 1.67 m (A, B, mid-block), 1.53 m (light, residential), 1.63 m (C to F), 1.60 m (I, J).
+Start 8 to 10 m before the kerb, so that the near kerb is seen. Phone height 1.67 m (A, B, mid-block), 1.53 m (light, residential), 1.63 m (C to F), 1.70 m (G, H), 1.60 m (I, J).
 
 Measured walks without a `measurements.csv` count as level phone, everything else as main:
-- **main** (69): the tilted walks, plus the 4 mid-block photos. Those 4 are level too, but they include the only real photos with no corner ahead.
+- **main** (84): the tilted walks, plus the 4 mid-block photos. Those 4 are level too, but they include the only real photos with no corner ahead.
 - **level phone** (39): corners A and B. Level phone, no sensors, so not the planned way of taking photos. Kept as a separate check.
 
 Capture details: corner B is a signalled junction with a wet road. In `light_corner` and `res_corner` the last photo (past the corner) got its distance from the metres
