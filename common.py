@@ -3,6 +3,8 @@ import csv, glob, os
 import cv2, numpy as np, torch, torchvision
 
 STATES = ["none", "approaching", "near", "past"]
+NOT_SURE = 4                    # what the model says when a corner is ahead but its distance is not known yet; never a true state
+ANSWERS = STATES + ["not sure"]
 W, H = 640, 360
 MEAN, STD = np.array([0.485, 0.456, 0.406], np.float32), np.array([0.229, 0.224, 0.225], np.float32)
 
@@ -84,8 +86,18 @@ def augment(x, mirror=True):
 
 
 def state_from_distance(P, d, near_m):
-    """'none' comes from the classifier, the other states from the distance"""
-    return np.where(P[:, 0] > 0.5, 0, np.where(d < 0, 3, np.where(d <= near_m, 2, 1)))
+    """'none' comes from the classifier, the other states from the distance; nan = distance not known -> NOT_SURE"""
+    return np.where(P[:, 0] > 0.5, 0, np.where(np.isnan(d), NOT_SURE, np.where(d < 0, 3, np.where(d <= near_m, 2, 1))))
+
+
+WARN_EARLY_M = 1.0              # safety margin: the estimate can be about 1 m off, and a warning should come early rather than late
+
+
+def early_warning(P, d, near_m, margin=WARN_EARLY_M):
+    """what the walker is told -> (state, distance): the kerb is reported `margin` metres closer than estimated, never below 0 while it is still ahead.
+    "past" is not moved forward: it needs the estimate itself to be past the kerb, or it would be said 1 m too soon."""
+    ahead = d >= 0
+    return state_from_distance(P, np.where(ahead, np.maximum(d - margin, 0), d), near_m), np.where(ahead, np.maximum(d - margin, 0), d)
 
 
 def crop169(f):

@@ -109,6 +109,8 @@ def parse_args():
     ap.add_argument("--slant-prob", type=float, default=0.0, help="share of residential-geometry junctions whose cross-street kerb runs diagonally across the walker's path")
     ap.add_argument("--slant", type=float, nargs=2, default=(12.0, 30.0), help="kerb slant range for those (deg)")
     ap.add_argument("--gutter", type=float, nargs=2, default=(0.4, 0.4), help="width range of the concrete gutter between kerb and asphalt (m)")
+    ap.add_argument("--landing-prob", type=float, default=0.0, help="share of residential-geometry junctions where the walker's path opens into a wide concrete landing before the kerb: "
+                    "joint across the path 2.5-5 m early, side kerbs, set-back tactile tiles, utility paint")
     ap.add_argument("--unmarked-prob", type=float, default=0.0, help="share of residential-geometry junctions without crosswalk paint on the walker's crossing")
     ap.add_argument("--min-ground", type=float, default=0.0, help="render a frame again with more exposure if the lower half of the picture is darker than this (mean 0-255)")
     ap.add_argument("--roll-sigma", type=float, default=0.8, help="frame-to-frame sideways tilt of the phone (deg)")
@@ -1046,7 +1048,8 @@ class Corner:
     out, so it can never cover a ramp. Kerb radius R < parkway width: both ramps sit on the straight kerb and the corner label (v = 0) is exact."""
     KW, TOP, LOW, RL, FL = 0.16, 0.15, 0.012, 1.5, 0.55      # kerb width, kerb top, dropped-kerb lip, ramp length, side flare width
 
-    def __init__(self, pw, U, Vmax, ramp, P, slant=0.0, gutter=0.4):
+    def __init__(self, pw, U, Vmax, ramp, P, slant=0.0, gutter=0.4, landing=None):
+        self.land = landing if ramp else None                 # see make_landing; only where the path along v meets the cross street
         self.pw, self.U, self.Vmax, self.ramp, self.P, self.R, self.P0, self.gut = pw, U, Vmax, ramp, P, pw - 0.15, P, gutter
         self.uk = np.linspace(0.0, U + 1.1, 600); self.gk = np.zeros(600)
         if slant:                                             # diagonal kerb: everything between kerb and cross sidewalk shifts together by g(u)
@@ -1061,12 +1064,18 @@ class Corner:
         t = np.clip(np.maximum(self.pw - w, w - self.U) / self.FL, 0, 1)
         return t * t * (3 - 2 * t)
 
+    def outside(self, u, v):                                  # metres sideways from the landing (< 0 on it), 9 beyond its depth
+        t = np.clip((v - self.KW) / (self.pw - self.KW), 0, 1); L = self.land
+        return np.where(np.asarray(v) < self.pw, np.maximum(self.pw - L["left"] * t - u, u - self.U - L["right"] * t), 9.0)
+
     def z(self, u, v):
         u, v = np.asarray(u, float), np.asarray(v, float)
         if not self.ramp:
             return np.full(np.broadcast(u, v).shape, self.TOP)
         r = lambda d: self.LOW + (self.TOP - self.LOW) * np.clip((d - self.KW) / self.RL, 0, 1)
         f = lambda across, d: r(d) + (self.TOP - r(d)) * self._s(across)
+        if self.land:                                         # the landing slopes over its whole width; its side kerbs hold the lawn up
+            t = np.clip(self.outside(u, v) / 0.1, 0, 1); return np.minimum(r(v) + (self.TOP - r(v)) * t, f(v, u))
         return np.minimum(f(u, v), f(v, u))
 
     def inside(self, u, v, m=0.0):                            # on the block side of the (rounded) kerb, with margin m
@@ -1099,7 +1108,7 @@ class Corner:
 
     def lines(self, end):
         fine = np.arange(self.KW - 0.02, self.U + 1.0, 0.12)
-        must = [self.pw, self.U, self.pw - self.FL, self.U + self.FL, self.KW + self.RL]
+        must = [self.pw, self.U, self.pw - self.FL, self.U + self.FL, self.KW + self.RL] + ([self.pw - 0.15, self.U + 0.15] if self.land else [])
         fine = [f for f in fine if min(abs(f - m) for m in must) > 0.04]
         return np.array(sorted(fine + must + list(np.linspace(self.U + 1.5, end, 8))))
 
@@ -1107,7 +1116,9 @@ class Corner:
         pw, U, R, KW, RL = self.pw, self.U, self.R, self.KW, self.RL
         us, vs = self.lines(60.0), self.lines(self.Vmax)
         wing = lambda u, v: flare and self.ramp and ((v < KW + RL and pw - self.FL < u < U + self.FL) or (u < KW + RL and pw - self.FL < v < U + self.FL))
-        walk_at = lambda u, v: pw < u < U or pw < v < U
+        walk_at = lambda u, v: pw < u < U or pw < v < U or (self.land and self.outside(u, v) < 0.07)
+        if self.land:
+            flare = False
         self.grid(us, vs, lambda u, v: not walk_at(u, v) and not wing(u, v), "lawn", grass, col)
         if flare and self.ramp:
             self.grid(us, vs, lambda u, v: wing(u, v) and not walk_at(u, v), "flare", ramp_m, col)
@@ -1125,7 +1136,9 @@ class Corner:
         L = float(M.arng.uniform(1.3, 1.7))
         rows = [c for c in (cuts(start, pw, L) if pw - start > 0.25 else [start, pw])]
         for q0, q1 in zip(rows[:-1], rows[1:]):
-            panel(pw, U, q0, q1); panel(q0, q1, pw, U)
+            if not self.land:
+                panel(pw, U, q0, q1)
+            panel(q0, q1, pw, U)
         panel(pw, U, pw, U)
         for end, along_v in ((self.Vmax, True), (60.0, False)):
             c = cuts(U, end, L)
@@ -1133,10 +1146,12 @@ class Corner:
                 panel(pw, U, q0, q1) if along_v else panel(q0, q1, pw, U)
         self.mesh("walk", PV, PF, walk, col)
         dark = M.principled("joint", rgb(0x3a352d), 0.95)      # soil at the bottom of the joints
-        for q in ((pw, U, start, self.Vmax), (start, pw, pw, U), (U, 60.0, pw, U)):
+        for q in ((pw, U, pw if self.land else start, self.Vmax), (start, pw, pw, U), (U, 60.0, pw, U)):
             self.mesh("walk_bed", [(q[0], q[2], .138), (q[1], q[2], .138), (q[1], q[3], .138), (q[0], q[3], .138)], [(0, 1, 2, 3)], dark, col)
         if self.ramp:
-            for swap in (False, True):
+            if self.land:
+                self.build_landing(col, M, walk, ramp_m, kerb, dark, tact)
+            for swap in (True,) if self.land else (False, True):
                 sw_ = (lambda a_, d_: (d_, a_)) if swap else (lambda a_, d_: (a_, d_))
                 ds = [KW - 0.005, KW + RL]
                 V = [(*sw_(a_, d_), float(self.z(*sw_(a_, d_)))) for a_, d_ in ((pw, ds[0]), (U, ds[0]), (U, ds[1]), (pw, ds[1]))]
@@ -1150,7 +1165,7 @@ class Corner:
         path += [(q, 0.0, 0.0, 1.0) for q in sorted(set(fine(60.0)))]
         V, F, m = [], [], 8
         for u, v, nu_, nv_ in path:
-            h = self.TOP if not self.ramp else self.LOW + (self.TOP - self.LOW) * float(self._s(u) if v < 1e-6 else self._s(v) if u < 1e-6 else min(self._s(u), self._s(v)))
+            h = self.TOP if not self.ramp else self.LOW + (self.TOP - self.LOW) * float((np.clip(self.outside(u, self.KW) / 0.15, 0, 1) if self.land else self._s(u)) if v < 1e-6 else self._s(v) if u < 1e-6 else min(self._s(u), self._s(v)))
             k = max(h - 0.012, 0.004)
             for d, zz in ((-self.gut, -0.03), (-self.gut, 0.010), (-0.02, 0.007), (0.0, min(0.02, k)), (0.012, k), (0.035, h), (KW, h), (KW, -0.05)):
                 V.append((u + nu_ * d, v + nv_ * d, zz))
@@ -1163,10 +1178,45 @@ class Corner:
         if self.gk[0] > 0:
             flat(R, U + 1.2, float(self.gk[0]) + 0.1)
 
-    def tactile(self, sw_, mat, col):
+    def build_landing(self, col, M, walk, ramp_m, kerb, dark, tact):
+        """wide concrete landing between the cross sidewalk and the kerb, like many signalised US corners"""
+        L, pw, U, KW = self.land, self.pw, self.U, self.KW; r = np.random.default_rng(L["seed"])
+        t = lambda v: np.clip((v - KW) / (pw - KW), 0, 1)
+        lo, hi = lambda v: pw - L["left"] * t(v), lambda v: U + L["right"] * t(v)
+        top = lambda v: self.LOW + (self.TOP - self.LOW) * np.clip((v - KW) / self.RL, 0, 1)
+        vs = np.array(sorted({KW - 0.005, KW + self.RL, pw - 0.006, *np.arange(KW + 0.2, pw - 0.1, 0.2)}))
+        def strip(name, a, b, dz, mat, vv=vs, n=1):           # sheet between the lines u = a(v) and u = b(v), dz above the slope
+            V = [(a(v) + (b(v) - a(v)) * k / n, v, float(top(v)) + dz) for v in vv for k in range(n + 1)]; m = n + 1
+            self.mesh(name, V, [(i * m + k, i * m + k + 1, (i + 1) * m + k + 1, (i + 1) * m + k) for i in range(len(vv) - 1) for k in range(n)], mat, col)
+        strip("landing", lo, hi, 0.0, ramp_m if L["new"] else walk, n=12)
+        joint = lambda v, w: strip("joint_x", lo, hi, 0.003, dark, np.array([v - w / 2, v + w / 2]), 12)
+        joint(pw - 0.012, L["joint"])                         # the joint that looks like a kerb from far away
+        for f in L["cross"]:
+            joint(KW + f * (pw - KW), 0.009)
+        if L["mid"]:
+            strip("joint_l", lambda v: lo(v) + L["mid"] * (hi(v) - lo(v)) - 0.005, lambda v: lo(v) + L["mid"] * (hi(v) - lo(v)) + 0.005, 0.003, dark)
+        for sg, edge, (h0, part) in ((-1, lo, L["kerbs"][0]), (1, hi, L["kerbs"][1])):      # side kerbs, or a flush concrete edge where h is ~0
+            V = []
+            for v in vs:
+                h = 0.004 + (h0 - 0.004) * float(np.clip((KW + part * (pw - KW) - v) / 0.15, 0, 1))          # a short return kerb ends part of the way back
+                sec = [(0.0, None), (0.0, h - 0.012), (0.012, h), (0.15, h), (0.162, h - 0.02), (0.162, -0.06)]
+                for d, zz in sec:
+                    V.append((edge(v) + sg * d, v, float(top(v)) - 0.03 if zz is None else self.TOP + zz * min(1.0, 0.25 + (v - KW) / 0.5)))
+            m = len(sec); self.mesh("side_kerb", V, [(i * m + j, i * m + j + 1, (i + 1) * m + j + 1, (i + 1) * m + j) for i in range(len(vs) - 1) for j in range(m - 1)]
+                                        + [tuple(range(m)), tuple(range((len(vs) - 1) * m, len(vs) * m))], kerb, col)          # with closed ends
+        if tact is not None:
+            self.tactile(lambda a_, d_: (a_, d_ + L["tile_back"]), tact, col, L["tile_back"])
+        for c_, pts in L["paint"]:                            # utility markings: loose spray-paint lines
+            q = np.array(pts); d = np.gradient(q, axis=0); d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-6); w = 0.022 + 0.008 * np.sin(np.arange(len(q)) * 1.7)
+            V = []
+            for (u, v), (du, dv), w_ in zip(q, d, w):
+                V += [(u - dv * w_, v + du * w_, float(self.z(u - dv * w_, v + du * w_)) + 0.0045), (u + dv * w_, v - du * w_, float(self.z(u + dv * w_, v - du * w_)) + 0.0045)]
+            self.mesh("spray", V, [(2 * i, 2 * i + 1, 2 * i + 3, 2 * i + 2) for i in range(len(q) - 1)], M.principled(f"spray{c_:x}", rgb(c_), 0.9, noise=0.6, bump=0.1, scale=60), col)
+
+    def tactile(self, sw_, mat, col, back=0.0):
         """ADA detectable warning tile: 0.6 m deep, full ramp width, at the road edge, real truncated domes on a 60 mm grid"""
         a0, a1, d0, d1 = self.pw + 0.04, self.U - 0.04, self.KW + 0.03, self.KW + 0.64
-        hz = lambda d: self.LOW + (self.TOP - self.LOW) * (d - self.KW) / self.RL
+        hz = lambda d: self.LOW + (self.TOP - self.LOW) * min((d + back - self.KW) / self.RL, 1.0)
         V = [(*sw_(a_, d_), hz(d_) + 0.005) for a_, d_ in ((a0, d0), (a1, d0), (a1, d1), (a0, d1))]; F = [(0, 1, 2, 3)]
         for a_ in np.arange(a0 + 0.035, a1 - 0.02, 0.06):
             for d_ in np.arange(d0 + 0.035, d1 - 0.02, 0.06):
@@ -1183,6 +1233,8 @@ class Corner:
         n = int(umax * (vmax - vmin) * density)
         u, v = rng.uniform(0, umax, n), rng.uniform(vmin, vmax, n)
         ok = self.inside(u, v, self.KW + 0.01) & ~self.on_walk(u, v, 0.012)
+        if self.land:
+            ok &= self.outside(u, v) > 0.18
         if flare and self.ramp:
             for a_, d_ in ((u, v), (v, u)):
                 ok &= ~((d_ < self.KW + self.RL) & (a_ > self.pw - self.FL) & (a_ < self.U + self.FL))
@@ -1197,6 +1249,20 @@ class Corner:
         V[:, 0] = np.stack([X - w * np.cos(th), Y - w * np.sin(th), Z - 0.004], 1); V[:, 1] = np.stack([X + w * np.cos(th), Y + w * np.sin(th), Z - 0.004], 1)
         V[:, 2] = np.stack([X + lean * np.cos(la), Y + lean * np.sin(la), Z + h], 1)
         tri_mesh("blades", V, mat, col, up=True)
+
+
+def make_landing(r, pw, U):
+    """random shape of a corner landing (see --landing-prob); its depth is the parkway width pw"""
+    left, right = r.uniform(0.0, 0.7), r.uniform(0.3, 2.2) * min(pw / 4, 1.0); hk = lambda: (r.uniform(0.04, 0.13) if r.random() < 0.75 else 0.004, r.uniform(0.35, 0.8) if r.random() < 0.5 else 1.1)
+    paint = []
+    for _ in range(int(r.integers(2, 8)) if r.random() < 0.7 else 0):
+        c = int(r.choice([0xd9642f, 0xc23a34, 0xe3e0d6, 0xc9ab2e, 0x3f9a78])); u, v = r.uniform(pw + 0.1, U - 0.1), r.uniform(1.0, pw + 5.0); n = int(r.integers(6, 22))
+        a = r.uniform(0, 2 * math.pi) + np.cumsum(r.normal(0, r.choice([0.05, 0.7]), n)); q = np.stack([u + np.cumsum(np.cos(a)) * 0.07, v + np.cumsum(np.sin(a)) * 0.07], 1)
+        paint.append((c, np.stack([np.clip(q[:, 0], pw + 0.05, U - 0.05), np.maximum(q[:, 1], 0.3)], 1)))
+    if r.random() < 0.35:                                     # a painted line right along the landing's joint
+        paint.append((int(r.choice([0xc23a34, 0xc9ab2e, 0xd9642f])), np.stack([np.linspace(pw + 0.05, U - 0.05, 14), pw - 0.06 + r.normal(0, 0.008, 14)], 1)))
+    return dict(left=left, right=right, kerbs=(hk(), hk()), joint=r.uniform(0.008, 0.022), cross=[r.uniform(0.4, 0.75)] if r.random() < 0.4 else [], mid=r.uniform(0.35, 0.65) if r.random() < 0.6 else 0.0,
+                new=bool(r.random() < 0.5), tile_back=r.uniform(0.0, 0.35), paint=paint, seed=int(r.integers(1 << 30)))
 
 
 def tri_mesh(name, V, mat, col, up=False):
@@ -1411,7 +1477,7 @@ def build_world(col, M, rng, p):
         for xs in (+1, -1):
             for ys in (+1, -1):
                 P = lambda u, v, xs=xs, ys=ys: (u if xs > 0 else -road - u, r1 + v if ys > 0 else r0 - v)
-                C = corners[xs, ys] = Corner(pw, U_, (y1 - r1) if ys > 0 else (r0 - y0), bool(p.get("ramp")), P, H.get("slant", 0.0), H.get("gutter", 0.4))
+                C = corners[xs, ys] = Corner(pw, U_, (y1 - r1) if ys > 0 else (r0 - y0), bool(p.get("ramp")), P, H.get("slant", 0.0), H.get("gutter", 0.4), H.get("landing"))
                 C.build(col, M, grass, walk, ramp_m, curb_m, asp, tact, flare)
         near_v = (8.0, 92.0) if p.get("far") else (0.0, 44.0)      # stretch of sidewalk the camera uses, back from the kerb: same ground detail everywhere
         add_tar_seals(col, M, -road + 0.45, -0.45, max(r0 - near_v[1], y0), r1 + 14, int(M.arng.integers(8, 28) * (near_v[1] + 14 + cs) / 38))
@@ -1749,7 +1815,7 @@ def main():
     af = ac = None
     if a.approach_dataset:
         af = open(os.path.join(a.out, "approach.csv"), "w", newline=""); ac = csv.writer(af)
-        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast lighting wet control street_width_m far_kerb_dist_m roll_deg moved_m kerb_slant_deg gutter_m unmarked".split())
+        ac.writerow("split seq clip frame image scene state corner_dist_m cam_height_m pitch_deg heading_deg sun_elev overcast lighting wet control street_width_m far_kerb_dist_m roll_deg moved_m kerb_slant_deg gutter_m unmarked landing_m".split())
     for split, n_clips in (("train", a.train_clips), ("val", a.val_clips)):
         seq = f"synth_walk_{split}"
         imgdir = os.path.join(a.out, "data_2d_raw", seq, "image_00", "data_rect"); os.makedirs(imgdir, exist_ok=True)
@@ -1803,11 +1869,14 @@ def main():
                     q_ = np.random.default_rng([a.seed, 13, 0 if split == "train" else 1, clip])      # own rng: scenes without these options stay the same
                     slant_, gutter_, close_ = q_.uniform(*a.slant) if q_.random() < a.slant_prob else 0.0, q_.uniform(*a.gutter), q_.random() < a.close_traffic_prob
                     unmarked_ = q_.random() < a.unmarked_prob
+                    l_ = np.random.default_rng([a.seed, 17, 0 if split == "train" else 1, clip]); land_ = p["ramp"] and l_.random() < a.landing_prob
+                    if land_ and not slant_:
+                        pw_ = l_.uniform(2.6, 5.0)
                     if slant_:
                         pw_ = q_.uniform(4.0, 5.2)                                 # wide-radius corner: cross sidewalk further back
                     foot = pw_ + swn_
                     p.update(sw_w=foot, sw2_w=foot, cam_x=pw_ + swn_ / 2 + rng.uniform(-0.3, 0.3),
-                             hood=dict(pw=pw_, swn=swn_, lawn=rng.uniform(7.0, 12.0), slant=slant_, gutter=gutter_, unmarked=unmarked_))
+                             hood=dict(pw=pw_, swn=swn_, lawn=rng.uniform(7.0, 12.0), slant=slant_, gutter=gutter_, unmarked=unmarked_, landing=make_landing(l_, pw_, foot) if land_ else None))
                     p["hood"]["reach"] = float(Corner(pw_, foot, 9.0, True, None, slant_).g(pw_ + swn_ / 2))      # kerb shift on the crosswalk's middle line
                     csw, xcR, xcL, tx = foot, pw_ + swn_ / 2, -road - (pw_ + swn_ / 2), pw_ / 2
                 else:
@@ -1958,7 +2027,7 @@ def main():
                                  f"{dy:.3f}" if (inter and not far) else "", f"{pos.z:.3f}", f"{pitch_deg:.2f}", f"{math.degrees(cam.rotation_euler[2]):.2f}",
                                  f"{sky['sun_elev']:.1f}", sky["overcast"], REAL.get("light", ""), int(bool(REAL.get("wet"))), "signal" if sig else "stop" if root else "none",
                                  *((f"{cs + 2 * kerb_g(pos.x):.3f}", f"{dy + cs + 2 * kerb_g(pos.x):.3f}") if (inter and not far) else ("", "")),
-                                 f"{roll_deg:.2f}", f"{fwd[i - 1] - walk_dy:.3f}" if i else "", *((f"{slant_:.1f}", f"{gutter_:.2f}", int(unmarked_)) if hood else ("", "", ""))])                       # moved_m: walked since the previous frame of the clip
+                                 f"{roll_deg:.2f}", f"{fwd[i - 1] - walk_dy:.3f}" if i else "", *((f"{slant_:.1f}", f"{gutter_:.2f}", int(unmarked_), f"{pw_ if land_ else 0:.2f}") if hood else ("", "", "", ""))])                       # moved_m: walked since the previous frame of the clip
                     frame += 1; kept += 1
                     continue
                 if a.approach_dists:

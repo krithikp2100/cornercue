@@ -7,14 +7,15 @@ below the horizon gives the ground distance to that kerb:  distance = phone heig
 The horizon comes from the phone's pitch and roll if they are known, otherwise from the horizon mark.
 
 Following the walk (follow): the distance is carried from photo to photo by the metres moved and corrected by every clear view of the near kerb,
-trusting close views most. So the last ~2 m, where the near kerb is below the frame, no longer depend on the far kerb. Only a walk that has not
-yet shown its near kerb falls back on far kerb - guessed street width. Without movement data, walk() is used (far kerb - remembered width).
+trusting close views most. So the last ~2 m, where the near kerb is below the frame, no longer depend on the far kerb. Until a walk has
+shown its near kerb there is no distance (nan) and the answer is "not sure". Without movement data, walk() is used: far kerb - street width
+measured earlier in the walk, in photos that showed both kerbs. The network's own guess of the street width (third number of `glob`) is not used.
 
 The mark positions are computed from the camera data in approach.csv.
 """
 import argparse, os
 import numpy as np, torch, torch.nn as nn, torch.nn.functional as F, torchvision
-from common import H, MEAN, STD, STATES, W, augment, f1, load, prepare, state_from_distance, to_tensor
+from common import H, MEAN, NOT_SURE, STD, STATES, W, augment, f1, load, prepare, state_from_distance, to_tensor
 
 F0 = 25.0 / 36.0 * W            # focal length of the rendered camera in pixels at 640x360
 S = 4                           # heatmap cell in pixels
@@ -124,12 +125,12 @@ def run_marks(model, X, h, zoom, dev, bs=32, pitch=None, roll=None):
         far, near = (np.where(np.isnan(pitch), q, sensor_distance(P[:, j], pitch, roll, h, zoom)) for q, j in ((far, FAR), (near, NEAR)))
     sig = lambda v: 1 / (1 + np.exp(-v))
     gap = np.maximum(P[:, FAR, 1] - P[:, HORIZON, 1], 1.0)
-    return dict(marks=P, spread=D, corner=sig(G[:, 0]), near_seen=sig(G[:, 1]), guess=np.exp(G[:, 2]) * h * zoom, h=np.broadcast_to(h, len(X)), px=1 / (F0 * np.broadcast_to(zoom, len(X))), far=np.minimum(far, 200.0), near=np.minimum(near, 200.0),
+    return dict(marks=P, spread=D, corner=sig(G[:, 0]), near_seen=sig(G[:, 1]), h=np.broadcast_to(h, len(X)), px=1 / (F0 * np.broadcast_to(zoom, len(X))), far=np.minimum(far, 200.0), near=np.minimum(near, 200.0),
                 far_rel=np.hypot(D[:, FAR], 1.0) / gap)
 
 
 def walk(o, clip, remember=True):
-    """corner distance and street width per frame, frames in walking order. Width is measured only where both kerbs are marked."""
+    """corner distance and street width per frame, frames in walking order. Width is measured only where both kerbs are marked; nan before that."""
     n = len(clip); d, wid, measured = np.zeros(n), np.zeros(n), np.zeros(n, bool); last, sw, s = None, 0.0, 0.0
     for i, c in enumerate(clip):
         if c != last or not remember:
@@ -137,7 +138,7 @@ def walk(o, clip, remember=True):
         seen = o["corner"][i] > 0.5 and o["near_seen"][i] > 0.5; w = o["far"][i] - o["near"][i]
         if seen and 3 < w < 30:
             v = (o["far"][i] * o["far_rel"][i] / w) ** 2; sw += np.log(w) / v; s += 1 / v
-        wid[i], measured[i] = (np.exp(sw / s), True) if s else (o["guess"][i], False)
+        wid[i], measured[i] = (np.exp(sw / s), True) if s else (np.nan, False)
         d[i] = o["near"][i] if seen else o["far"][i] - wid[i]
     return d, wid, measured
 
@@ -148,7 +149,7 @@ MOVE_SD, STEP_SD = 0.03, 0.03    # motion tracking: share of the metres moved, p
 
 def follow(o, clip, moved):
     """corner distance and its sd per frame, frames in walking order; moved = metres walked since the previous frame.
-    One-dimensional Kalman filter: predict with the movement, correct with the near kerb."""
+    One-dimensional Kalman filter: predict with the movement, correct with the near kerb. nan until the walk has shown its near kerb."""
     n = len(clip); d, sd = np.zeros(n), np.zeros(n); last, x, v, seen_near = None, 0.0, np.inf, False
     dist_sd = lambda q, h, px: (q * q + h * h) / h * np.hypot(ANGLE_SD, px)                                   # the same angle error costs far more at a distance
     for i, c in enumerate(clip):
@@ -160,13 +161,10 @@ def follow(o, clip, moved):
         if ahead and o["near_seen"][i] > 0.5 and o["near"][i] < 60:
             z, r = o["near"][i], dist_sd(o["near"][i], h, o["spread"][i, NEAR] * o["px"][i]) ** 2
             if not seen_near:
-                x, v, seen_near = z, r, True                                                                  # first clear view replaces any guess
+                x, v, seen_near = z, r, True                                                                  # first clear view
             else:
                 k = v / (v + r); x += k * (z - x); v *= 1 - k
-        elif not seen_near and ahead:                                                                         # near kerb never seen: far kerb - guessed width
-            z, r = o["far"][i] - o["guess"][i], dist_sd(min(o["far"][i], 60.0), h, o["spread"][i, FAR] * o["px"][i]) ** 2 + (0.2 * o["guess"][i]) ** 2
-            k = v / (v + r) if np.isfinite(v) else 1.0; x += k * (z - x); v = r if k == 1.0 else v * (1 - k)
-        d[i], sd[i] = x, np.sqrt(v)
+        d[i], sd[i] = (x, np.sqrt(v)) if seen_near else (np.nan, np.nan)
     return d, sd
 
 
@@ -177,13 +175,13 @@ def report(o, L, near_m, moved=None):
         A["motion tracking"] = (follow(o, L["clip"], moved)[0], *A["remembered width"][1:])
     for k, (t, _, _) in A.items():
         st = state_from_distance(none, t, near_m); pr, rc, f = f1(st == 2, y == 2)
-        print(f"{k:18s} correct {np.mean(st == y):.3f}   near P {pr:.2f} R {rc:.2f} F1 {f:.2f}   distance error {np.abs(t - d)[J].mean():.2f} m")
+        print(f"{k:18s} correct {np.mean(st == y):.3f}   not sure {np.mean(st == NOT_SURE):.3f}   near P {pr:.2f} R {rc:.2f} F1 {f:.2f}   distance error {np.nanmean(np.abs(t - d)[J]):.2f} m")
     t, w, ms = A[list(A)[-1]]
     print("by true distance:        far-kerb err   width err (share measured)   corner err")
     for lo, hi in ((-3, 0), (0, near_m), (near_m, 6), (6, 10), (10, 25)):
         m = J & (d >= lo) & (d < hi)
         if m.any():
-            print(f"  {lo:>5.2f}..{hi:<5.2f} m n={m.sum():4d}   {np.abs(o['far'] - L['far'])[m].mean():5.2f} m      {np.abs(w - L['width'])[m].mean():5.2f} m ({ms[m].mean():.2f})            {np.abs(t - d)[m].mean():5.2f} m")
+            print(f"  {lo:>5.2f}..{hi:<5.2f} m n={m.sum():4d}   {np.abs(o['far'] - L['far'])[m].mean():5.2f} m      {np.nanmean(np.abs(w - L['width'])[m]):5.2f} m ({ms[m].mean():.2f})            {np.nanmean(np.abs(t - d)[m]):5.2f} m")
 
 
 def sensors(L, seed=7):
@@ -251,10 +249,10 @@ def main():
                 loss = loss + F.binary_cross_entropy_with_logits(g[corner, 1], ok[corner, NEAR].float()) + F.smooth_l1_loss(g[corner, 2], torch.log(wt[corner] / hz[corner]), beta=0.1)
             opt.zero_grad(); loss.backward(); nn.utils.clip_grad_norm_(model.parameters(), 5.0); opt.step(); tot += loss.item() * len(idx)
         sched.step()
-        o = run_marks(model, Xva, V["h"], np.ones(len(Xva)), dev, pitch=pitch, roll=roll); t = follow(o, V["clip"], moved)[0]; k = J & (V["d"] < 6); score = np.abs(t - V["d"])[k].mean()
+        o = run_marks(model, Xva, V["h"], np.ones(len(Xva)), dev, pitch=pitch, roll=roll); t = follow(o, V["clip"], moved)[0]; k = J & (V["d"] < 6); score = np.nanmean(np.abs(t - V["d"])[k])
         px = np.abs(o["marks"][..., 1] - m[..., 1])
         print(f"epoch {ep + 1:2d}/{a.epochs} loss {tot / len(Xtr):6.3f} | val mark error px: horizon {px[in_frame(torch.from_numpy(m)).numpy()[:, 0], 0].mean():.2f} far {np.nanmean(px[:, 1]):.2f} near {px[in_frame(torch.from_numpy(m)).numpy()[:, 2], 2].mean():.2f}"
-              f" | corner err < 6 m {score:.2f} m, all {np.abs(t - V['d'])[J].mean():.2f} m | corner-ahead correct {np.mean((o['corner'] > 0.5) == J):.3f}", flush=True)
+              f" | corner err < 6 m {score:.2f} m, all {np.nanmean(np.abs(t - V['d'])[J]):.2f} m | corner-ahead correct {np.mean((o['corner'] > 0.5) == J):.3f}", flush=True)
         if score < best:
             best, keep = score, ({k_: v.detach().cpu().clone() for k_, v in model.state_dict().items()}, o)
     print("\nbest epoch by val corner error within 6 m (same val set, so slightly optimistic):"); report(keep[1], V, near_m, moved)
